@@ -88,9 +88,16 @@ clock += 1000; out = await cli('tarea', 'agregar', 'Enviar', 'hoja', 'de', 'vida
 const trows = rows().filter((r) => r.col === 'tasks'); assert.strictEqual(trows.length, 1); assert(trows[0].data.startsWith('e1:') && !trows[0].id.startsWith('rt:'));
 const task = JSON.parse(await Sync.decryptText(key, trows[0].data, trows[0].id + '|tasks'));
 assert.deepStrictEqual({ id: task.id, text: task.text, done: task.done, priority: task.priority, due: task.due, reminders: task.reminders, doc: task.doc }, { id: trows[0].id, text: 'Enviar hoja de vida', done: false, priority: 'high', due: '2026-10-09', reminders: [], doc: [] });
-await assert.rejects(cli('tarea', 'agregar'), /Falta el texto/); await assert.rejects(cli('tarea', 'agregar', 'x', '--prioridad', 'urgente'), /Prioridad desconocida/); await assert.rejects(cli('tarea', 'agregar', 'x', '--vence', 'mañana'), /vencimiento inválida/); await assert.rejects(cli('tarea', 'borrar', 'x'), /solo se puede/);
+await assert.rejects(cli('tarea', 'agregar'), /Falta el texto/); await assert.rejects(cli('tarea', 'agregar', 'x', '--prioridad', 'urgente'), /Prioridad desconocida/); await assert.rejects(cli('tarea', 'agregar', 'x', '--vence', 'mañana'), /vencimiento inválida/); await assert.rejects(cli('tarea', 'borrar', 'x'), /se puede: tarea agregar/); await assert.rejects(cli('tarea', 'quitar'), /Falta el id/); await assert.rejects(cli('tarea', 'quitar', 'no-existe'), /ninguna tarea con el id/);
 clock += 1000; await cli('marcar', 'resumen'); assert.strictEqual(rows().filter((r) => r.col === 'tasks').length, 1); // cambiar la rutina no toca ni duplica las tareas
 ok('tarea agregar: crea una tarea cifrada con la misma forma que la app');
+clock += 1000; await cli('tarea', 'agregar', 'Tarea', 'para', 'borrar');
+{ const extra = rows().find((r) => r.col === 'tasks' && r.id !== trows[0].id);
+  clock += 1000; out = await cli('tarea', 'quitar', extra.id); assert(out.includes('Tarea quitada') && out.includes('Tarea para borrar') && out.includes('Guardado en el servidor'));
+  const after = rows().find((r) => r.id === extra.id); assert.strictEqual(after.deleted, 1); assert.strictEqual(after.data, '');
+  assert.strictEqual(rows().find((r) => r.id === trows[0].id).deleted, 0); // las demás tareas no se tocan
+  const left = JSON.parse(await cli('hoy', '--json')).tareas.map((t) => t.texto); assert.deepStrictEqual(left, ['Enviar hoja de vida']); }
+ok('tarea quitar: sube el borrado (deleted: 1) solo de esa tarea y ya no sale en «hoy»');
 
 // ---- oportunidades: agregar sin duplicar, cambiar estado, editar, quitar
 clock += 1000; out = await cli('oportunidad', 'agregar', 'Redactor remoto de fin de semana', '--enlace', 'https://empleos.example.com/oferta/1', '--cierra', '2026-10-09', '--fuente', 'Radar', '--nota', 'Pago por artículo');

@@ -20,6 +20,7 @@
      exportar                                       imprime la rutina en ese mismo formato
 
      tarea agregar "texto" [--prioridad alta|media|baja] [--vence AAAA-MM-DD]             (pestaña Pendientes)
+     tarea quitar <id>                              borra una tarea (su id sale en «hoy --json»)
 
      oportunidades [--todas] [--json]
      oportunidad agregar "título" [--enlace URL] [--cierra AAAA-MM-DD] [--estado …] [--nota "…"] [--fuente "…"]
@@ -256,9 +257,10 @@ export async function run(argv, env = {}) {
     return out.join("\n");
   }
 
-  // estado de partida de lo que este programa puede cambiar (rutina y oportunidades); las tareas solo se añaden
+  // estado de partida de lo que este programa puede cambiar (rutina y oportunidades); las tareas se añaden o se quitan una a una
   const wire = (rec) => ({ col: "books", id: PREFIX + rec.id, rec });
   const before = new Map([...list, ...work].map((r) => ["books|" + PREFIX + r.id, sig(r)]));
+  // una tarea quitada entra en «before» y no en las entradas: pushChanges sube su borrado (deleted: 1), como hace la app
   const newTasks = [];
   const uid = () => now().toString(36) + Math.random().toString(36).slice(2, 7);
   const dateOpt = () => (opt.fecha ? parseDate(opt.fecha, "Fecha") : today);
@@ -356,7 +358,15 @@ export async function run(argv, env = {}) {
       break;
     }
     case "tarea": {
-      if (pos[1] !== "agregar") fail("Con las tareas solo se puede: tarea agregar \"texto\" [--prioridad …] [--vence …].");
+      if (pos[1] === "quitar") {
+        const ref = pos[2];
+        if (!ref) fail("Falta el id de la tarea (sale en «hoy --json»).");
+        const task = tasks.find((x) => x.id === ref) || fail(`No hay ninguna tarea con el id «${ref}».`);
+        before.set("tasks|" + task.id, sig(task));
+        say(`Tarea quitada ${task.id}: ${String(task.text)}.`);
+        break;
+      }
+      if (pos[1] !== "agregar") fail("Con las tareas se puede: tarea agregar \"texto\" [--prioridad …] [--vence …] o tarea quitar <id>.");
       const text = pos.slice(2).join(" ").replace(/\s+/g, " ").trim().slice(0, 200);
       if (!text) fail("Falta el texto de la tarea.");
       // misma forma que crea la app (ver el formulario de tareas y migrateTask en app.js)
