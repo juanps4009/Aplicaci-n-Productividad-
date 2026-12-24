@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* Programa de escritorio para leer y cambiar la RUTINA, las OPORTUNIDADES y las TAREAS de la app
+/* Programa de escritorio para leer y cambiar la RUTINA, las OPORTUNIDADES, las TAREAS y los RESÚMENES de libros de la app
    (lo usa Claude en el computador del dueño, también en sus resúmenes programados).
    Habla con el mismo servidor de sincronización que la app y cifra igual (sync.js); la lógica es routine.js y work.js.
 
@@ -22,6 +22,12 @@
      tarea agregar "texto" [--prioridad alta|media|baja] [--vence AAAA-MM-DD]             (pestaña Pendientes)
      tarea quitar <id>                              borra una tarea (su id sale en «hoy --json»)
 
+     resumenes                                      lista los resúmenes de libros (título, autor y plantilla)
+     resumen agregar --libro "título" [--autor "…"] (--archivo resumen.md | --texto "…") [--forzar-libre]
+                                                    añade el texto AL FINAL del resumen (plantilla «Libre»); si el libro no existe, lo crea
+     resumen ver --libro "título" [--json]          lo muestra en ese mismo formato, para comprobar cómo quedó
+                                                    (formato del texto: ver herramientas/resumen-texto.mjs)
+
      oportunidades [--todas] [--json]
      oportunidad agregar "título" [--enlace URL] [--cierra AAAA-MM-DD] [--estado …] [--nota "…"] [--fuente "…"]
      oportunidad estado <id, texto o enlace> <por revisar|apliqué|me respondieron|descartada>
@@ -40,6 +46,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const Sync = require(join(ROOT, "sync.js"));
 const Routine = require(join(ROOT, "routine.js"));
 const Work = require(join(ROOT, "work.js"));
+import { parseDoc, formatDoc, FormatoError } from "./resumen-texto.mjs";
 
 const PREFIX = "rt:"; // la rutina y las oportunidades viajan por el servidor como «books» con este prefijo (ver app.js)
 export const CODE_FILE = process.env.PENDIENTES_CODIGO_ARCHIVO || join(homedir(), ".pendientes", "codigo.txt");
@@ -80,7 +87,7 @@ async function post(ctx, since, records) {
   return res.json();
 }
 
-/* Baja todo: { list (rutina), work (oportunidades), tasks (tareas, tal cual), stamps ("col|id" → updatedAt) } */
+/* Baja todo: { list (rutina), work (oportunidades), tasks (tareas, tal cual), books (resúmenes, tal cual), stamps ("col|id" → updatedAt) } */
 async function pull(ctx) {
   const latest = new Map();
   let since = 0, more = true;
@@ -93,23 +100,24 @@ async function pull(ctx) {
     since = data.seq;
     more = data.more;
   }
-  const list = [], work = [], tasks = [], stamps = new Map();
+  const list = [], work = [], tasks = [], books = [], stamps = new Map();
   for (const [k, r] of latest) {
     stamps.set(k, r.updatedAt);
     if (r.deleted) continue;
     const mine = r.col === "books" && r.id.startsWith(PREFIX);
-    if (!mine && r.col !== "tasks") continue; // los resúmenes de libros no se tocan
+    if (!mine && r.col !== "tasks" && r.col !== "books") continue;
     const plain = await Sync.decryptText(ctx.key, r.data, `${r.id}|${r.col}`);
     if (plain === null) continue; // cifrado con otro código
     let obj;
     try { obj = JSON.parse(plain); } catch { continue; }
     if (!obj || typeof obj !== "object") continue;
     if (r.col === "tasks") { tasks.push({ ...obj, id: r.id }); continue; }
+    if (!mine) { books.push({ ...obj, id: r.id }); continue; } // resúmenes: solo se suben si una orden «resumen» los cambia
     const id = r.id.slice(PREFIX.length);
     const rec = Routine.clean({ ...obj, id }), opp = rec ? null : Work.clean({ ...obj, id });
     if (rec) list.push(rec); else if (opp) work.push(opp);
   }
-  return { list, work, tasks, stamps };
+  return { list, work, tasks, books, stamps };
 }
 
 const sig = (rec) => { const { updatedAt, ...rest } = rec; return JSON.stringify(rest); };
@@ -199,6 +207,30 @@ function findItem(list, ref) {
   fail(hits.length ? `«${ref}» coincide con varios pendientes: ${hits.map((h) => `${h.id} (${h.text})`).join("; ")}. Usa el id.` : `No hay ningún pendiente que coincida con «${ref}».`);
 }
 
+/* Un resumen por su título: primero el que coincide entero; si no, el único cuyo título contiene lo escrito. Sin coincidencia: null. */
+const SECTIONS = ["ideas", "notes", "quotes", "conclusion"]; // cuadros de la plantilla por bloques (ver app.js)
+function findBook(books, title) {
+  const t = plain(title);
+  if (!t) fail("Falta el título del libro.");
+  const exact = books.filter((b) => plain(b.title || "") === t);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) fail(`Hay ${exact.length} resúmenes con el título «${title}»; ábrelos en la app para dejar uno solo.`);
+  const hits = books.filter((b) => { const bt = plain(b.title || ""); return bt && bt.includes(t); });
+  if (hits.length === 1) return hits[0];
+  if (hits.length > 1) fail(`«${title}» coincide con varios resúmenes: ${hits.map((b) => `«${b.title}»`).join(", ")}. Escribe el título completo.`);
+  return null;
+}
+/* Copia del libro con «doc» como lo deja la app (los resúmenes muy viejos guardaban «entries») */
+function asDoc(b) {
+  const book = JSON.parse(JSON.stringify(b));
+  if (!Array.isArray(book.doc)) {
+    const TYPE_FROM_ENTRY = { title: "h1", subtitle: "h2", text: "p" };
+    book.doc = (Array.isArray(book.entries) ? book.entries : []).map((e) => ({ id: e.id, type: TYPE_FROM_ENTRY[e.type] || "p", text: String(e.text || "") }));
+  }
+  delete book.entries;
+  return book;
+}
+
 /* Una oportunidad por su id ("o:…"), su enlace o un trozo de su título */
 function findOpp(work, ref) {
   if (!ref) fail("Falta decir qué oportunidad (su id, su enlace o parte de su título).");
@@ -239,7 +271,7 @@ export async function run(argv, env = {}) {
   const { pos, opt } = parseArgs(argv);
   const cmd = pos[0];
   const out = [];
-  const say = (s) => out.push(s);
+  const say = (...s) => out.push(...s);
   if (!cmd || cmd === "ayuda" || opt.help) {
     say(readFileSync(fileURLToPath(import.meta.url), "utf8").split("*/")[0].split("\n").slice(1).join("\n").trim());
     return out.join("\n");
@@ -251,7 +283,7 @@ export async function run(argv, env = {}) {
     space: await Sync.spaceId(code), key: await Sync.deriveKey(code) };
   const today = Routine.dateKey(new Date(now()));
 
-  const { list, work, tasks, stamps } = await pull(ctx);
+  const { list, work, tasks, books, stamps } = await pull(ctx);
   if (cmd === "revisar") {
     say(`Todo bien: el código es válido y el servidor responde. La rutina tiene ${Routine.items(list).length} pendiente(s) y hay ${Work.counts(work).total} oportunidad(es).`);
     return out.join("\n");
@@ -261,7 +293,7 @@ export async function run(argv, env = {}) {
   const wire = (rec) => ({ col: "books", id: PREFIX + rec.id, rec });
   const before = new Map([...list, ...work].map((r) => ["books|" + PREFIX + r.id, sig(r)]));
   // una tarea quitada entra en «before» y no en las entradas: pushChanges sube su borrado (deleted: 1), como hace la app
-  const newTasks = [];
+  const newTasks = [], changedBooks = [];
   const uid = () => now().toString(36) + Math.random().toString(36).slice(2, 7);
   const dateOpt = () => (opt.fecha ? parseDate(opt.fecha, "Fecha") : today);
   const weekOpt = () => {
@@ -375,6 +407,52 @@ export async function run(argv, env = {}) {
       say(`Tarea añadida: ${task.text} (prioridad ${PRIO_OUT[task.priority]}${task.due ? `, vence ${task.due}` : ""}).`);
       break;
     }
+    case "resumenes": {
+      const all = books.filter((b) => b.title || b.author).sort((a, b) => String(a.title).localeCompare(String(b.title), "es"));
+      say(all.length ? all.map((b) => `- ${b.title || "(sin título)"}${b.author ? ` — ${b.author}` : ""} (${b.template === "free" ? "libre" : "por bloques"})`).join("\n") : "_No hay resúmenes._");
+      return out.join("\n");
+    }
+    case "resumen": {
+      const sub = pos[1];
+      if (sub !== "agregar" && sub !== "ver") fail("Con los resúmenes se puede: resumen agregar --libro … o resumen ver --libro … (y «resumenes» para la lista).");
+      if (!opt.libro || opt.libro === true) fail("Falta --libro \"título del libro\".");
+      const found = findBook(books, String(opt.libro));
+      if (sub === "ver") {
+        if (!found) fail(`No hay ningún resumen del libro «${opt.libro}».`);
+        const b = asDoc(found);
+        if (opt.json) { say(JSON.stringify({ id: b.id, titulo: b.title || "", autor: b.author || "", plantilla: b.template === "free" ? "libre" : "por bloques", bloques: b.doc }, null, 2)); return out.join("\n"); }
+        say(`${b.title || "(sin título)"}${b.author ? ` — ${b.author}` : ""} (plantilla ${b.template === "free" ? "libre" : "por bloques"}, ${b.doc.length} bloque(s))`, "", formatDoc(b.doc) || "_El resumen libre está vacío._");
+        if (b.template !== "free" && SECTIONS.some((k) => String(b[k] || "").trim())) say("", "_Este libro también tiene cuadros de la plantilla por bloques, que esta orden no muestra._");
+        return out.join("\n");
+      }
+      const body = opt.archivo && opt.archivo !== true ? readFileSync(String(opt.archivo), "utf8") : opt.texto === true || opt.texto === undefined ? fail("Falta --archivo o --texto.") : String(opt.texto);
+      let blocks;
+      try { blocks = parseDoc(body); } catch (e) { if (e instanceof FormatoError) fail(e.message); throw e; }
+      if (!blocks.length) fail("El texto está vacío: no hay nada que agregar.");
+      const stamped = blocks.map((b) => ({ id: uid(), ...b }));
+      if (!found) {
+        const title = String(opt.libro).trim().slice(0, 300);
+        const book = { id: uid(), title, author: opt.autor && opt.autor !== true ? String(opt.autor).trim().slice(0, 300) : "", template: "free",
+          ideas: "", notes: "", quotes: "", conclusion: "", doc: stamped, collapsed: false };
+        books.push(book); changedBooks.push(book);
+        say(`Resumen nuevo: «${book.title}»${book.author ? ` — ${book.author}` : ""} (plantilla libre) con ${stamped.length} bloque(s).`);
+        break;
+      }
+      const book = asDoc(found);
+      const notes = [];
+      if (book.template !== "free") {
+        const hasBoxes = SECTIONS.some((k) => String(book[k] || "").trim());
+        if (hasBoxes && !opt["forzar-libre"]) fail(`«${book.title}» usa la plantilla por bloques y tiene texto en sus cuadros. Al pasarlo a «Libre» esos cuadros dejan de verse (no se borran). Si es lo que quieres, repite la orden con --forzar-libre.`);
+        book.template = "free";
+        notes.push(hasBoxes ? "pasó a la plantilla libre (sus cuadros siguen guardados, pero no se ven en esa plantilla)" : "pasó a la plantilla libre");
+      }
+      if (!String(book.author || "").trim() && opt.autor && opt.autor !== true) { book.author = String(opt.autor).trim().slice(0, 300); notes.push(`autor: ${book.author}`); }
+      book.doc = [...book.doc, ...stamped];
+      Object.keys(found).forEach((k) => delete found[k]); Object.assign(found, book);
+      changedBooks.push(found);
+      say(`Agregado al final de «${book.title}»: ${stamped.length} bloque(s); ahora tiene ${book.doc.length}${notes.length ? ` (${notes.join("; ")})` : ""}.`);
+      break;
+    }
     case "oportunidad": {
       const sub = pos[1];
       if (sub === "agregar") {
@@ -413,7 +491,8 @@ export async function run(argv, env = {}) {
       fail(`Orden desconocida: «${cmd}». Usa «ayuda» para ver las órdenes.`);
   }
 
-  const entries = [...list.map(wire), ...work.map(wire), ...newTasks.map((rec) => ({ col: "tasks", id: rec.id, rec }))];
+  const entries = [...list.map(wire), ...work.map(wire), ...newTasks.map((rec) => ({ col: "tasks", id: rec.id, rec })),
+    ...changedBooks.map((rec) => { const { updatedAt, ...r } = rec; return { col: "books", id: rec.id, rec: r }; })];
   const n = await pushChanges(ctx, entries, before, stamps);
   say(n ? "Guardado en el servidor: aparecerá en la app en unos segundos." : "No había nada que cambiar.");
   return out.join("\n");
