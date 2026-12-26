@@ -196,6 +196,7 @@ function showTab(tab) {
   state.tab = tab;
   save(KEYS.tab, tab);
   document.body.dataset.tab = tab;
+  document.body.classList.remove("leyendo"); // al cambiar de sección vuelven el menú y los controles
   $("#tab-home").classList.toggle("hidden", tab !== "home");
   $("#tab-tasks").classList.toggle("hidden", tab !== "tasks");
   $("#tab-routine").classList.toggle("hidden", tab !== "routine");
@@ -2197,6 +2198,7 @@ function verLibro(id) { Object.assign(state, { book: id, cap: 0, capEdit: 0 }); 
 function irCapitulo(n) {
   const b = libroActual(), total = Reading.info(b).chapters || Reading.MAX;
   state.cap = Math.min(total, Math.max(1, n));
+  saltoLectura();
   renderBookView();
   const c = b.template === "free" && Reading.chapters(libroNotas(b)).list.find((x) => x.n === state.cap);
   if (c) $(`#book-read .blk[data-id="${CSS.escape(b.doc[c.lines[0].i].id)}"]`)?.scrollIntoView({ block: "start" }); else window.scrollTo(0, 0);
@@ -2332,6 +2334,19 @@ function updateCapActual() {
 }
 window.addEventListener("scroll", updateCapActual, { passive: true });
 
+/* Celular, Resúmenes: al leer hacia abajo se esconden el menú y los controles de abajo; al subir un poco, vuelven */
+let leeY = 0, leeQuieto = 0;
+const saltoLectura = () => { leeQuieto = Date.now() + 1500; document.body.classList.remove("leyendo"); }; // un salto (flecha o punto) no esconde nada
+function alLeer() {
+  const y = Math.max(0, scrollY), d = y - leeY, leyendo = !PC.matches && state.tab === "books" && !state.shelf;
+  if (Date.now() < leeQuieto) { leeY = y; return; }
+  if (!leyendo || y < 40) document.body.classList.remove("leyendo");
+  else if (d > 6) document.body.classList.add("leyendo");
+  else if (d < -6) document.body.classList.remove("leyendo");
+  if (Math.abs(d) > 6 || !leyendo) leeY = y;
+}
+window.addEventListener("scroll", alLeer, { passive: true });
+
 function updateActiveDots() {
   const body = $("#book-read .free-body"), heads = body ? [...body.querySelectorAll(".dot-rail button")].map((b) => body.querySelector(`.blk[data-id="${CSS.escape(b.dataset.target)}"]`)).filter(Boolean) : [];
   if (!heads.length) return;
@@ -2441,7 +2456,7 @@ function onBookClick(e) {
       irCapitulo(capVecino(book, action === "cap-prev" ? -1 : 1));
       $(`#tab-books [data-action=${action}]:not(:disabled)`)?.focus({ preventScroll: true });
       break;
-    case "goto": $(`#book-read .blk[data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
+    case "goto": saltoLectura(); $(`#book-read .blk[data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
     case "template":
       syncDraft($("#book-page"), d);
       d.template = btn.dataset.value;
@@ -2576,7 +2591,7 @@ function rtPauta(item, s, now, fila) {
     barras = rtBarra(item, date, fila.done ? "done" : "pending", "larga", rtFrecuencia(item), "rt-per-toggle");
   }
   const toca = s.current && (item.freq !== "daily" ? fila.done : fila.cells[s.dates.indexOf(now)] === "na" ? null : fila.cells[s.dates.indexOf(now)] === "done"); // se puede deslizar para marcar hoy
-  return `<section class="pauta" data-id="${esc(item.id)}" data-freq="${item.freq}"${s.current && toca !== null ? ` data-hecho="${toca}"` : ""}><header><h2>${esc(item.text)}</h2><small>${nota}</small></header>${barras}</section>`;
+  return `<section class="pauta" data-id="${esc(item.id)}" data-freq="${item.freq}"${s.current && toca !== null ? ` data-hecho="${toca}"` : ""}><header><h2><button type="button" class="rt-nombre" data-action="rt-nombre" aria-expanded="false" title="${esc(item.text)}">${esc(item.text)}</button></h2><small>${nota}</small></header>${barras}</section>`;
 }
 const rtDias = (dates, now) => `<div class="siete dias" aria-hidden="true">${dates.map((d, i) => `<span${d === now ? " data-hoy" : ""}>${rtDia(i)}</span>`).join("")}</div>`;
 const rtFranja = (dates, now) => (dates.includes(now) ? `<div class="franja" style="--hoy:${dates.indexOf(now)}" aria-hidden="true"></div>` : "");
@@ -2603,7 +2618,7 @@ function rtSemanaHTML(now) {
   const titulo = faltan.length ? "Falta hoy" : Routine.today(state.routine, now).daily.length ? "Hoy está completo" : "Hoy no toca nada";
   return `<div class="rutina" style="--n:${filas.length || 1}">${pc
     ? `${tablero}<aside class="rt-lado">${paseo}<div class="falta-hoy"><span>${titulo}</span>${botones}</div>${comentario}<footer>${rtBoton("rt-add", "Añadir hábito")}${rtBoton("rt-edit", "Editar hábitos")}</footer></aside>`
-    : `${paseo}${tablero}${comentario}<div class="zona falta-hoy"><span>${titulo}</span>${botones}</div>`}</div>`;
+    : `${paseo}${tablero}${comentario}`}</div>`; // en el celular se marca en la cuadrícula: sin bloque fijo «Falta hoy»
 }
 function rtEditarHTML() {
   const d = routineDraft, fila = (it) => {
@@ -2698,6 +2713,12 @@ $("#routine-body").addEventListener("click", (e) => {
   const item = li && state.routine.find((r) => r.id === li.dataset.id && r.kind === "item");
   const now = today();
   switch (btn.dataset.action) {
+    case "rt-nombre": { // nombre largo: en una línea; al tocarlo se ve completo
+      const abierto = btn.getAttribute("aria-expanded") !== "true";
+      btn.setAttribute("aria-expanded", String(abierto));
+      btn.closest(".pauta")?.classList.toggle("nombre-abierto", abierto);
+      break;
+    }
     case "rt-toggle": case "rt-cell": case "rt-per-toggle": { // un toque marca o desmarca, hoy o un día que se olvidó
       const date = btn.dataset.date || now;
       if (!item || date > now) break;

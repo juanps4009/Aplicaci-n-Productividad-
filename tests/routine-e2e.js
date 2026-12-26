@@ -36,14 +36,15 @@ const assert = require('assert');
   assert.strictEqual(await p.locator('.orden li').count(), 5); assert((await reng('Revisar oportunidades').innerText()).includes('lun, mié, vie'));
   await p.click('[data-action=rt-edit]');
   assert.strictEqual(await p.locator('.pauta').count(), 5); assert.strictEqual(await hoy('Ir al gimnasio').count(), 0); // hoy (miércoles) no toca
-  assert.strictEqual(await titulo(), '0 de 2 hoy'); assert.deepStrictEqual(await falta(), ['Hacer resumen del libro', 'Revisar oportunidades']);
+  assert.strictEqual(await titulo(), '0 de 2 hoy');
   assert.strictEqual(await row('Planear la semana').locator('small').innerText(), 'Esta semana'); assert.strictEqual(await row('Pagar cuentas').locator('small').innerText(), 'Octubre');
   ok('añadir hábitos diarios (con días), semanales y mensuales; en lo de hoy solo cuenta lo que toca');
 
-  // ---- un toque marca, otro desmarca; también desde «Falta hoy»
-  await hoy('Hacer resumen del libro').click(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true'); assert.strictEqual(await titulo(), '1 de 2 hoy'); assert.deepStrictEqual(await falta(), ['Revisar oportunidades']);
+  // ---- un toque en la casilla de hoy marca, otro desmarca (en el celular no hay bloque fijo «Falta hoy»)
+  assert.strictEqual(await p.locator('.falta-hoy').count(), 0);
+  await hoy('Hacer resumen del libro').click(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true'); assert.strictEqual(await titulo(), '1 de 2 hoy');
   await hoy('Hacer resumen del libro').click(); assert.strictEqual(await titulo(), '0 de 2 hoy');
-  await p.locator('.falta-hoy button', { hasText: 'Hacer resumen' }).click(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true');
+  await hoy('Hacer resumen del libro').tap(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true'); // con el dedo también
   await row('Planear la semana').locator('.larga').click(); await row('Pagar cuentas').locator('.larga').click();
   assert.strictEqual(await titulo(), '1 de 2 hoy'); assert.strictEqual(await sub(), '2 de 2 esta semana');
   let data = await stored(); assert.deepStrictEqual(data.filter((r) => r.kind === 'period').map((r) => r.id).sort(), ['p:2026-10', 'p:2026-10-07', 'p:2026-W41']);
@@ -53,7 +54,7 @@ const assert = require('assert');
   // ---- la semana: días y barras que actualizan el cumplimiento; al editar no se ve el tablero
   assert.deepStrictEqual(await p.locator('.dias span').allInnerTexts(), ['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom']); assert.strictEqual(await p.locator('.dias [data-hoy]').innerText(), 'mié');
   const wedOpp = row('Revisar oportunidades').locator('[data-date="2026-10-07"]');
-  await wedOpp.click(); assert.strictEqual(await marcado(wedOpp), 'true'); assert.strictEqual(await sub(), '3 de 3 esta semana'); assert.strictEqual(await p.locator('.falta-hoy span').innerText(), 'Hoy está completo');
+  await wedOpp.click(); assert.strictEqual(await marcado(wedOpp), 'true'); assert.strictEqual(await sub(), '3 de 3 esta semana');
   await wedOpp.click(); assert.strictEqual(await marcado(wedOpp), 'false'); assert.strictEqual(await sub(), '2 de 2 esta semana');
   await p.click('[data-action=rt-edit]'); assert.strictEqual(await p.locator('.tablero').count(), 0); await p.click('[data-action=rt-edit]');
   ok('la semana: días y barras que actualizan el cumplimiento; al editar se oculta');

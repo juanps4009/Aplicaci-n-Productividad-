@@ -40,6 +40,7 @@ npm run e2e
 | `full4.js`, `full5.js` | Tareas, notas, resúmenes, recordatorios, tema |
 | `rail-e2e.js` | Carril de puntos del resumen libre: un punto por subtítulo (regla) o por título |
 | `capitulos-e2e.js` | Hoja libre sin total: pasar de un capítulo escrito a otro con las flechas |
+| `movil-e2e.js` | Celular a 360 y 412 px: abajo solo el menú y un «+», frase corta en Inicio, Rutina sin «Falta hoy», Resúmenes que esconde los controles al leer |
 | `push-client.js`, `deeplink.js`, `legacy.js`, `mig.js`, `cfg.js` | Avisos push, enlace `#task=`, datos de versiones antiguas, migraciones, `config.js` |
 
 La lógica del widget de Android (`android/…/TaskLogic.java`, `TaskCrypto.java`, `ServerChoice.java`) se probó aparte con Java

@@ -677,3 +677,64 @@ body:has(.pantalla:not(.hidden)) { overflow: hidden; }
   body:has(#format-bar:not(.hidden)):has(#task-menu [contenteditable]:focus) #task-menu .sheet { padding-bottom: 70px; } /* la barra no tapa «Eliminar» */
 }
 @media (min-width: 1024px) { .home-banda .col button { position: relative; } .home-banda .col button::after { content: ""; position: absolute; inset: -4px 0; } } /* más alto al apuntar, sin mover nada */
+
+/* El nombre de un hábito es un botón (en el celular se abre al tocarlo), pero se ve como el texto de siempre */
+.rt-nombre { display: block; width: 100%; padding: 0; border: 0; background: none; font: inherit; color: inherit; text-align: start; overflow-wrap: inherit; }
+
+/* ---------- Celular sin piezas fijas que tapen (diciembre de 2026) ----------
+   Abajo solo queda el menú de secciones. «Anotar» es un «+» pequeño dentro de esa franja y abre la hoja al tocarlo.
+   En Resúmenes, al leer hacia abajo se esconden el menú y los controles; al subir un poco, vuelven (body.leyendo). */
+@media (max-width: 1023px) {
+  :root { --alto-anotar: 0px; }
+  .bottom-nav, :root[data-theme="dark"] .bottom-nav { padding: 0 52px env(safe-area-inset-bottom) 2px; }
+  .bottom-nav .nav-btn { min-width: 44px; padding: 0 clamp(2px, 1vw, 6px); font-size: clamp(0.78125rem, 3.45vw, 0.9375rem); }
+  .qc-fab, .qc-fab:hover { left: auto; right: max(6px, env(safe-area-inset-right)); bottom: calc(env(safe-area-inset-bottom) + (var(--alto-menu) - 40px) / 2); width: 40px; height: 40px; padding: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+  .qc-fab:active { background: var(--accent-press); transform: scale(0.94); }
+  .qc-fab span, .qc-fab kbd { display: none; }
+  .qc-fab i { width: 40px; height: 40px; border-radius: 50%; background: none; }
+  .qc-fab .qc-i { width: 22px; height: 22px; }
+  .qc-fab::before { content: ""; position: absolute; inset: -4px; } /* toque de 48×48 */
+  body:has(#undo-toast:not(.hidden)) .qc-fab, body:has(.qc-toast.show) .qc-fab { --lift: 0px; }
+  .undo-toast { right: 60px; }
+
+  /* Nada pegado abajo salvo el menú: las zonas de botones van al final de su pantalla */
+  .zona, .task-zone { position: static; }
+  /* …salvo los controles de Resúmenes, que siguen a la mano y se esconden al leer hacia abajo */
+  #book-zone { position: sticky; }
+  body[data-tab="books"]:has(.conexion:not([data-red="aldia"])) .app-header { padding-top: calc(env(safe-area-inset-top) + 28px); }
+  body[data-tab] .app-main { padding-bottom: calc(var(--bajo) + 24px); }
+
+  /* Inicio: una frase corta, de dos líneas como máximo, que abre el resumen */
+  .leer { flex: none; min-height: 0; container-type: normal; overflow: visible; padding: 10px 0 14px; }
+  .home.muchas .leer, .home.pocas .leer { min-height: 0; }
+  .frase.corta span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: var(--text-lg); line-height: 1.3; font-style: italic; color: var(--text); overflow-wrap: break-word; }
+  .frase.corta.de-resumen span { font-style: normal; }
+  .frase.corta small { margin-top: 4px; }
+  .leer .proximas p { font-size: var(--text-lg); }
+
+  /* Rutina: nombres en una línea (completos al tocarlos) y barras más bajas para ver toda la semana */
+  .rutina, .rutina:has(.comentario) { --alto: 32px; min-height: 0; }
+  .tablero { flex: none; }
+  .tecla { height: 44px; align-items: end; }
+  .tecla i { height: var(--alto); }
+  .tecla.larga { height: 44px; }
+  .tecla.larga i { height: 20px; }
+  .pauta header { padding-block: 8px 2px; }
+  .pauta h2 { min-width: 0; flex: 1; overflow-wrap: normal; }
+  .rt-nombre { display: block; width: 100%; min-height: 32px; padding: 0; text-align: start; font: inherit; color: inherit; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pauta.nombre-abierto .rt-nombre { white-space: normal; overflow-wrap: break-word; }
+
+  /* Resúmenes: encabezado compacto y títulos de capítulo y regla más pequeños (el formato guardado no cambia) */
+  body[data-tab="books"] #page-title, body[data-tab="books"] #page-title.medio, body[data-tab="books"] #page-title.largo { font-size: 1.25rem; line-height: 1.2; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  body[data-tab="books"] .page-sub { font-size: var(--text-sm); }
+  #book-read .doc .blk[data-type="h1"] { margin: 20px 0 6px; font-size: 1.25rem; line-height: 1.25; scroll-margin-top: 80px; }
+  #book-read .doc .blk[data-type="h2"] { margin: 14px 0 4px; font-size: 1.0625rem; line-height: 1.3; }
+  #book-read .doc .blk:is([data-type="h1"], [data-type="h2"]) .rt[data-z] { font-size: inherit !important; } /* gana al tamaño guardado en el texto */
+  .bottom-nav, .qc-fab, #book-zone { transition: transform var(--dur-base) var(--ease-out); }
+  body.leyendo .bottom-nav { transform: translateY(100%); }
+  body.leyendo .qc-fab { transform: translateY(calc(100% + 20px)); }
+  body.leyendo #book-zone { transform: translateY(calc(100% + var(--bajo))); }
+}
+@media (max-width: 1023px) and (prefers-reduced-motion: reduce) {
+  .bottom-nav, .qc-fab, #book-zone { transition: none; }
+}
