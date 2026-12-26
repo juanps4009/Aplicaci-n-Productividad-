@@ -2037,7 +2037,22 @@ const tieneTira = (b) => { const r = Reading.info(b); return r.chapters > 0 && (
 function recorridoHTML(b) {
   const r = Reading.info(b), n = capDesde(b), hay = Reading.chapters(libroNotas(b)).list.length > 0;
   if (!hay && (r.status !== "reading" || b.template === "free")) return ""; // nada que recorrer
-  return tieneTira(b) ? `<div class="recorrido"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${n <= 1 ? " disabled" : ""}>${RT_ICONS.prev}</button><div class="tira" data-tira role="slider" tabindex="0" aria-label="Leer desde el capítulo" aria-valuemin="1" aria-valuemax="${r.chapters}" aria-valuenow="${n}">${tiraTrazos(b, n)}</div><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${n >= r.chapters ? " disabled" : ""}>${RT_ICONS.next}</button></div>` : "";
+  if (!tieneTira(b)) return capitulosLibreHTML(b);
+  return `<div class="recorrido"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${n <= 1 ? " disabled" : ""}>${RT_ICONS.prev}</button><div class="tira" data-tira role="slider" tabindex="0" aria-label="Leer desde el capítulo" aria-valuemin="1" aria-valuemax="${r.chapters}" aria-valuenow="${n}">${tiraTrazos(b, n)}</div><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${n >= r.chapters ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
+}
+/* Hoja libre sin total de capítulos: se pasa de un capítulo escrito al siguiente («Capítulo 1», «Capítulo 2»…, los que haya) */
+const capsLibre = (b) => (b.template === "free" ? Reading.chapters(libroNotas(b)).list.map((c) => c.n) : []);
+function capitulosLibreHTML(b) {
+  const ns = capsLibre(b);
+  if (ns.length < 2) return "";
+  const n = ns.includes(state.cap) ? state.cap : ns[0], i = ns.indexOf(n);
+  return `<div class="recorrido sin-total" data-caps="${ns.join(",")}"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${i <= 0 ? " disabled" : ""}>${RT_ICONS.prev}</button><p class="cap-actual" aria-live="polite">Capítulo ${n}</p><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${i >= ns.length - 1 ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
+}
+/* El capítulo de al lado: con total, el número siguiente; en una hoja libre sin total, el próximo capítulo escrito */
+function capVecino(b, paso) {
+  if (tieneTira(b)) return capDesde(b) + paso;
+  const ns = capsLibre(b), i = ns.indexOf(ns.includes(state.cap) ? state.cap : ns[0]);
+  return ns[Math.min(ns.length - 1, Math.max(0, i + paso))] || 1;
 }
 /* Desde qué capítulo se lee: el que elegiste; si no, los dos últimos resumidos (o todo, si ya lo terminaste) */
 function capDesde(b) {
@@ -2177,7 +2192,7 @@ function irCapitulo(n) {
   state.cap = Math.min(total, Math.max(1, n));
   renderBookView();
   const c = b.template === "free" && Reading.chapters(libroNotas(b)).list.find((x) => x.n === state.cap);
-  if (c) $(`#book-read .blk[data-id="${CSS.escape(b.doc[c.lines[0].i].id)}"]`)?.scrollIntoView({ block: "center" }); else window.scrollTo(0, 0);
+  if (c) $(`#book-read .blk[data-id="${CSS.escape(b.doc[c.lines[0].i].id)}"]`)?.scrollIntoView({ block: "start" }); else window.scrollTo(0, 0);
 }
 
 /* La tira se arrastra con el dedo, se toca o se mueve con las flechas */
@@ -2292,6 +2307,24 @@ $("#book-back").addEventListener("click", closeBook);
 function persistBooks() { commitBooks(); renderBooks(); }
 
 /* Punto activo del carril: el último título que ya pasó por la parte alta de la pantalla */
+/* En la hoja libre sin total, «Capítulo N» sigue al capítulo que estás leyendo */
+function updateCapActual() {
+  const nav = document.querySelector(".recorrido.sin-total"), b = nav && libroActual();
+  if (!b) return;
+  const notas = libroNotas(b), caps = Reading.chapters(notas).list;
+  let cur = null;
+  caps.forEach((c) => { const el = $(`#book-read .blk[data-id="${CSS.escape(notas[c.lines[0].i].id)}"]`); if (el && el.getBoundingClientRect().top <= 180) cur = c.n; });
+  if (cur === null || cur === state.cap) return;
+  state.cap = cur;
+  const ns = caps.map((c) => c.n), i = ns.indexOf(cur);
+  document.querySelectorAll(".recorrido.sin-total").forEach((r) => {
+    r.querySelector(".cap-actual").textContent = `Capítulo ${cur}`;
+    r.querySelector("[data-action=cap-prev]").disabled = i <= 0;
+    r.querySelector("[data-action=cap-next]").disabled = i >= ns.length - 1;
+  });
+}
+window.addEventListener("scroll", updateCapActual, { passive: true });
+
 function updateActiveDots() {
   const body = $("#book-read .free-body"), heads = body ? [...body.querySelectorAll('.blk[data-type="h1"]')] : [];
   if (!heads.length) return;
@@ -2398,7 +2431,7 @@ function onBookClick(e) {
     case "cap-leido": state.cap = 0; applyReading(book, Reading.addChapterNote(book, "", Date.now()), `Capítulo ${Reading.info(book).chapter} leído`); break;
     case "cap-ir": irCapitulo(n); break;
     case "cap-prev": case "cap-next":
-      irCapitulo(capDesde(book) + (action === "cap-prev" ? -1 : 1));
+      irCapitulo(capVecino(book, action === "cap-prev" ? -1 : 1));
       $(`#tab-books [data-action=${action}]:not(:disabled)`)?.focus({ preventScroll: true });
       break;
     case "goto": $(`#book-read .blk[data-type="h1"][data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
