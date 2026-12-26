@@ -38,10 +38,19 @@ const homeHabits = (f) => Routine.today(state.routine, f).daily;
 function homeReading() {
   const b = Reading.current(state.books.filter((x) => !x.isNew));
   if (!b) return null;
-  const r = Reading.info(b), u = Reading.chapters(libroNotas(b)).list.filter((c) => c.text).pop();
-  return { cita: Reading.quote(b), ultimo: u && { n: u.n, text: u.text.replace(/\s*\n\s*/g, " ") }, pie: `${b.title || "Sin título"}, capítulo ${r.chapter}${r.chapters ? ` de ${r.chapters}` : ""}` };
+  const notas = libroNotas(b), r = Reading.info(b), u = Reading.chapters(notas).list.filter((c) => c.text).pop();
+  // para la frase corta: el primer renglón de verdad del resumen (no el título del capítulo, una regla ni un rótulo corto)
+  const linea = u && u.lines.filter((l) => !/^h\d$/.test(notas[l.i].type || "")).map((l) => String(notas[l.i].text || "").slice(l.skip).trim()).find((t) => t.length >= 25);
+  return { cita: Reading.quote(b), ultimo: u && { n: u.n, text: u.text.replace(/\s*\n\s*/g, " "), linea: linea || "" }, pie: `${b.title || "Sin título"}, capítulo ${r.chapter}${r.chapters ? ` de ${r.chapters}` : ""}` };
 }
 const homePhrase = (r) => `<button type="button" class="frase" data-go="books" data-largo="${r.cita.length <= 80 ? "corta" : r.cita.length <= 140 ? "media" : "larga"}"><q>${esc(r.cita)}</q><small>${esc(r.pie)}</small></button>`;
+/* En el celular: una sola frase corta (la cita o el comienzo de tu último resumen); al tocarla abre el libro */
+const primeraFrase = (t) => { const m = /^(.{20,160}?[.!?…])(\s|$)/.exec(t); return (m ? m[1] : t.length > 160 ? t.slice(0, 157).trimEnd() + "…" : t).trim(); };
+function homeCorta(r) {
+  const texto = r && (r.cita || (r.ultimo && primeraFrase(r.ultimo.linea || r.ultimo.text)));
+  if (!texto) return homeNext();
+  return `<button type="button" class="frase corta${r.cita ? "" : " de-resumen"}" data-go="books"><span>${esc(texto)}</span><small>${esc(r.pie)}</small></button>`;
+}
 const homeLast = (r) => (r && r.ultimo ? `<div class="ultimo"><p>${esc(r.ultimo.text)}</p><small>Tu resumen del capítulo ${r.ultimo.n}</small></div>` : "");
 function homeNext() { // sin citas: ese sitio lo ocupa lo que viene
   const now = today(), l = sortTasks(state.tasks.filter((t) => !t.done && t.due > now)).slice(0, 2);
@@ -91,7 +100,7 @@ function renderHome() {
   const cls = ["home", !left && "libre", list.length && list.length < 3 && "pocas", list.length > 3 && "muchas"].filter(Boolean).join(" ");
   el.innerHTML = pc
     ? `<div class="${cls}"><div class="home-hoy">${tareas || homeLast(r)}</div><div class="home-lado">${frase}</div>${banda()}</div>`
-    : `<div class="${cls}"><div class="leer">${frase}${list.length > 1 || f < now ? "" : homeLast(r)}</div>${semana}${tareas}${f > now ? "" : homeHabitsHTML(f)}</div>`;
+    : `<div class="${cls}"><div class="leer">${homeCorta(r)}</div>${semana}${tareas}${f > now ? "" : homeHabitsHTML(f)}</div>`;
 }
 PC.addEventListener("change", () => renderHome());
 

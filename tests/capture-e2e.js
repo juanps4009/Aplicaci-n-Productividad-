@@ -65,7 +65,7 @@ const assert = require('assert');
   await capture('regar las plantas recuérdame'); assert((await p.locator('.qc-preview').innerText()).replace(/\u00a0/g, ' ').includes('hoy a las 9:00 AM')); await p.click('.qc-quitar'); assert.strictEqual((await p.inputValue('#qc-input')).trim(), 'regar las plantas'); assert((await p.locator('.qc-preview').innerText()).includes('sin fecha'));
   await p.click('#qc-body [data-prio=low]'); assert.strictEqual(await p.evaluate(() => document.activeElement.id), 'qc-input'); await p.keyboard.press('End'); await p.keyboard.type(' hoy'); assert.strictEqual(await p.locator('#qc-body .prio-chip[aria-checked=true]').innerText(), 'Baja'); await p.click('#qc-save');
   t = (await tasks()).find((x) => x.text === 'Regar las plantas'); assert.deepStrictEqual([t.priority, t.due, t.reminders.length], ['low', '2026-10-29', 0]);
-  const c1 = await p.locator('#undo-toast').boundingBox(), c2 = await p.locator('#qc-fab').boundingBox(); assert(c1.y >= c2.y && c1.y + c1.height <= c2.y + c2.height && c1.x > 100); await undo(); // Deshacer va al lado del campo, no encima
+  const c1 = await p.locator('#undo-toast').boundingBox(), c2 = await p.locator('#qc-fab').boundingBox(); assert(c1.x + c1.width <= c2.x && c2.width <= 48); await undo(); // el «+» es pequeño y Deshacer queda a su lado, sin taparlo
   await capture('otra'); assert.strictEqual(await p.locator('#qc-body .prio-chip[aria-checked=true]').innerText(), 'Media'); await p.keyboard.press('Escape'); ok('prioridad con un toque, quitar el aviso, Deshacer al lado del campo');
 
   // ---- texto con HTML no se interpreta
@@ -89,7 +89,7 @@ const assert = require('assert');
   await p.click('.nav-btn[data-tab=work]');
   // Rutina: solo se desliza lo que toca hoy
   await p.evaluate(() => { const it = state.routine.find((r) => r.text === 'Revisar ofertas en Workana'); it.days = []; commitRoutine(); showTab('routine'); });
-  await swipe('.pauta:has-text("Workana")', 260); assert.strictEqual(await p.locator('.pauta:has-text("Workana") .tecla.hoy').getAttribute('aria-checked'), 'true'); ok('hábito: deslizar a la derecha lo marca'); await p.evaluate(() => showTab('work'));
+  await swipe('.rt-fila:has-text("Workana")', 260); assert.strictEqual(await p.locator('.rt-fila:has-text("Workana") .rt-chk').getAttribute('aria-checked'), 'true'); ok('hábito: deslizar a la derecha lo marca'); await p.evaluate(() => showTab('work'));
   await swipe('.wk-card:has-text("Traductor remoto")', 260);
   let o2 = (await routine()).find((r) => r.title === 'Traductor remoto'); assert.strictEqual(o2.status, 'applied');
   await swipe('.wk-card:has-text("Traductor remoto")', -260); o2 = (await routine()).find((r) => r.title === 'Traductor remoto'); assert.strictEqual(o2.status, 'discarded'); ok('ofertas: avanzar y descartar');
