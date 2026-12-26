@@ -2003,12 +2003,19 @@ const SECTIONS = [
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
+/* Puntos del carril: un punto por subtítulo (p. ej. cada regla de un capítulo) si hay al menos dos;
+   si no, uno por título, como antes. */
+function railHeads(doc) {
+  const subs = doc.filter((x) => x.type === "h2");
+  return subs.length >= 2 ? subs : doc.filter((x) => x.type === "h1");
+}
+
 function freeViewHTML(b) {
   const doc = (b.doc || []).filter((x) => x.text.trim());
   if (!doc.length) return `<p class="book-notes-empty"><span>Aún no has escrito notas.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="edit">Editar resumen</button></p>`;
-  const titles = doc.filter((x) => x.type === "h1");
+  const titles = railHeads(doc);
   const rail = titles.length >= 2 ? `
-    <nav class="dot-rail" aria-label="Secciones del resumen">
+    <nav class="dot-rail${titles.length > 12 ? " dense" : ""}" aria-label="Secciones del resumen">
       ${titles.map((t) => `<button data-action="goto" data-target="${esc(t.id)}" title="${esc(t.text)}" aria-label="Ir a ${esc(t.text)}"></button>`).join("")}
     </nav>` : "";
   return `<div class="free-body">${docViewHTML(doc)}${rail}</div>`;
@@ -2259,7 +2266,8 @@ function persistBooks() { commitBooks(); renderBooks(); }
 /* Punto activo del carril: el último título que ya pasó por la parte alta de la pantalla */
 function updateActiveDots() {
   $$(".free-body").forEach((body) => {
-    const heads = [...body.querySelectorAll('.blk[data-type="h1"]')];
+    const ids = [...body.querySelectorAll(".dot-rail button")].map((b) => b.dataset.target);
+    const heads = ids.map((id) => body.querySelector(`.blk[data-id="${CSS.escape(id)}"]`)).filter(Boolean);
     if (!heads.length) return;
     let current = heads[0].dataset.id;
     heads.forEach((h) => { if (h.getBoundingClientRect().top <= 120) current = h.dataset.id; });
@@ -2381,7 +2389,7 @@ function onBookClick(e) {
       openChapterSheet(book);
       break;
     case "goto": {
-      const target = card.querySelector(`.blk[data-type="h1"][data-id="${btn.dataset.target}"]`);
+      const target = card.querySelector(`.blk[data-id="${CSS.escape(btn.dataset.target)}"]`);
       if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
       break;
     }
