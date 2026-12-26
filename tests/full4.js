@@ -26,17 +26,17 @@ const assert = require('assert');
 
   // libros: lista compacta
   await p.click('.nav-btn[data-tab=books]');
-  assert(await p.locator('.dot-rail').count()===0); assert(await p.locator('#book-list .blk').count()===0); ok('lista no muestra contenido');
-  assert((await p.locator('.book-row-author').innerText())==='Autor A'); ok('autor pequeño en la esquina');
+  await p.setViewportSize({width:390,height:800}); assert.strictEqual(await p.locator('#page-title').innerText(),'Viejo'); await p.click('#ver-estante'); assert(await p.locator('#book-read:visible').count()===0); assert(await p.locator('#book-list .blk').count()===0); ok('lista no muestra contenido');
+  assert((await p.locator('.book-row-author').innerText())==='Autor A'); ok('autor pequeño bajo el título');
   await p.screenshot({path:'' + require('os').tmpdir() + '/v5-list.png'});
   await p.click('.book-open');
-  assert(await p.locator('#book-page:not(.hidden)').count()===1);
-  assert(await p.locator('#book-page .dot-rail button').count()===2); ok('al entrar: resumen completo con puntos');
+  assert(await p.locator('#book-shelf.hidden').count()===1);
+  assert(await p.locator('#book-read .blk').count()===3 && await p.locator('#book-read .dot-rail button').count()===2); ok('al entrar: resumen completo con puntos');
   await p.screenshot({path:'' + require('os').tmpdir() + '/v5-page.png'});
-  await p.click('#book-back'); assert(await p.locator('#book-page.hidden').count()===1); ok('volver');
+  await p.click('.pie-libro [data-action=edit]'); await p.click('#book-back'); assert(await p.locator('#book-page.hidden').count()===1); ok('volver');
 
   // crear libro nuevo
-  await p.click('#new-book');
+  await p.click('#ver-estante'); await p.click('#new-book');
   assert(await p.locator('#book-page:not(.hidden) [data-field=title]').count()===1); ok('nuevo libro abre página en edición');
   await p.fill('[data-field=title]','Hábitos atómicos'); await p.fill('[data-field=author]','James Clear');
   await p.click('[data-action=template][data-value=free]'); await p.click('#book-detail .editor .blk');
@@ -44,27 +44,26 @@ const assert = require('assert');
   for (let i=0;i<10;i++){ await p.keyboard.type('Las pequeñas mejoras se acumulan con el tiempo. '.repeat(4)); await p.keyboard.press('Enter'); }
   await p.keyboard.type('/titulo'); await p.keyboard.press('Enter'); await p.keyboard.type('Conclusión'); await p.keyboard.press('Enter'); await p.keyboard.type('Sistemas sobre metas.');
   await p.click('[data-action=done]');
-  assert(await p.locator('#book-page:not(.hidden) .dot-rail button').count()===2); ok('guardar deja la página en vista');
-  await p.click('#book-page .dot-rail button:nth-child(2)'); await p.waitForTimeout(1200);
-  console.log('activo:', await p.$eval('#book-page .dot-rail button.active', e=>e.getAttribute('aria-label')));
-  assert(await p.evaluate(()=>document.querySelector('#book-page').scrollTop)>200); ok('punto hace scroll dentro de la página');
+  assert(await p.locator('#book-page.hidden').count()===1 && await p.locator('#book-read .dot-rail button').count()===2); assert.strictEqual(await p.locator('#page-title').innerText(),'Hábitos atómicos'); ok('guardar deja el libro en vista');
+  await p.click('#book-read .dot-rail button:nth-child(2)'); await p.waitForTimeout(1200);
+  console.log('activo:', await p.$eval('#book-read .dot-rail button.active', e=>e.getAttribute('aria-label')));
+  assert.strictEqual(await p.$eval('#book-read .dot-rail button.active', e=>e.getAttribute('aria-label')),'Ir a Conclusión'); assert(await p.evaluate(()=>scrollY)>200); ok('punto hace scroll dentro del resumen');
   await p.screenshot({path:'' + require('os').tmpdir() + '/v5-page2.png'});
   // editar y cancelar
-  await p.evaluate(()=>document.querySelector('#book-page').scrollTop=0);
-  await p.click('#book-bar-actions [data-action=edit]');
-  assert(await p.locator('#book-back.hidden').count()===1);
+  await p.click('.pie-libro [data-action=edit]');
+  assert(await p.locator('#book-page:not(.hidden) .editor .blk').count()>=3);
   await p.click('[data-action=done]');
-  assert(await p.locator('#book-page:not(.hidden) .page-title').count()===1); ok('cancelar edición vuelve a la vista');
-  await p.click('#book-back');
+  assert(await p.locator('#book-page.hidden').count()===1 && await p.locator('#book-read .blk').count()>10); ok('cancelar edición vuelve a la vista');
+  await p.click('#ver-estante');
   assert(await p.locator('.book-card').count()===2); ok('lista con 2 libros');
   // eliminar
   await p.click('.book-card:has-text("Hábitos") .book-open');
-  await p.click('#book-more-btn'); await p.click('#book-bar-actions [data-action=delete]'); // v3: Eliminar vive en el menú «Más» 
+  await p.click('.pie-libro [data-action=edit]'); await p.click('#book-page [data-action=delete]'); // Eliminar vive al final de «Editar libro»
   assert(await p.locator('#confirm:not(.hidden)').count()===1);
   await p.click('#confirm-ok');
   assert(await p.locator('.book-card').count()===1 && await p.locator('#book-page.hidden').count()===1); ok('eliminar desde la página');
   // nuevo + cancelar
-  await p.click('#new-book'); await p.click('[data-action=done]');
+  await p.click('#ver-estante'); await p.click('#new-book'); await p.click('[data-action=done]');
   assert(await p.locator('.book-card').count()===1 && await p.locator('#book-page.hidden').count()===1); ok('cancelar nuevo');
   await p.reload();
   assert(await p.locator('.book-card').count()===1); ok('persiste');

@@ -1,6 +1,7 @@
 "use strict";
-/* Inicio v3: saludo encima del titular con fecha en es-CO, pulso de 4 px, una sola caja «Lo importante hoy»
-   y «Tus áreas» sin tarjeta ni chevrons. Usa el estado y las funciones de app.js (se carga después). */
+/* Inicio: ¿qué toca hoy? Arriba se lee (día, cuántas y una frase de lo que vas leyendo); abajo se toca:
+   la semana, las tareas del día elegido y la rutina. En el computador la semana es una banda con los nombres.
+   Usa el estado y las funciones de app.js (se carga después). */
 
 const HOME_ICON = {
   tasks: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
@@ -18,58 +19,47 @@ const homeSvg = (name, sw = 2) => `<svg viewBox="0 0 24 24" fill="none" stroke="
 const homeKeep = new Set(); // tareas marcadas desde el Inicio: siguen a la vista hasta salir de la pestaña
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
-function greeting(h) { return h < 5 ? "Buenas noches" : h < 12 ? "Buenos días" : h < 19 ? "Buenas tardes" : "Buenas noches"; }
 
-function formatHomeDate(d) {
-  const weekday = d.toLocaleDateString("es-CO", { weekday: "long" });
-  const month = d.toLocaleDateString("es-CO", { month: "short" }).replace(/\.$/, "");
-  return `${capital(weekday)} ${d.getDate()} ${month}`;
+const homeDays = () => Routine.weekDates(Routine.weekKey(today()));
+let homeDay = "";            // día elegido en la semana (vacío = hoy)
+const homeDate = (f) => new Date(f + "T00:00:00");
+const homeShort = (f) => homeDate(f).toLocaleDateString("es", { weekday: "short" }).replace(".", "");
+function formatHomeDate(f) { return `${capital(homeDate(f).toLocaleDateString("es", { weekday: "long" }))} ${homeDate(f).getDate()}`; }
+
+/* Tareas de un día. Hoy incluye las vencidas; las recién marcadas siguen a la vista hasta salir de Inicio */
+function dayTasks(f) {
+  const now = today(), toca = (t) => t.due && (f === now ? t.due <= now : t.due === f);
+  return sortTasks(state.tasks.filter((t) => toca(t) && (!t.done || homeKeep.has(t.id))));
+}
+const dueThatDay = (f) => state.tasks.filter((t) => !t.done && t.due === f).sort((a, b) => PRIO_RANK[a.priority] - PRIO_RANK[b.priority]);
+const homeHabits = (f) => Routine.today(state.routine, f).daily;
+
+/* Lo que estás leyendo: su última cita y tu último resumen de capítulo */
+function homeReading() {
+  const b = Reading.current(state.books.filter((x) => !x.isNew));
+  if (!b) return null;
+  const r = Reading.info(b), u = Reading.chapters(libroNotas(b)).list.filter((c) => c.text).pop();
+  return { cita: Reading.quote(b), ultimo: u && { n: u.n, text: u.text.replace(/\s*\n\s*/g, " ") }, pie: `${b.title || "Sin título"}, capítulo ${r.chapter}${r.chapters ? ` de ${r.chapters}` : ""}` };
+}
+const homePhrase = (r) => `<button type="button" class="frase" data-go="books" data-largo="${r.cita.length <= 80 ? "corta" : r.cita.length <= 140 ? "media" : "larga"}"><q>${esc(r.cita)}</q><small>${esc(r.pie)}</small></button>`;
+const homeLast = (r) => (r && r.ultimo ? `<div class="ultimo"><p>${esc(r.ultimo.text)}</p><small>Tu resumen del capítulo ${r.ultimo.n}</small></div>` : "");
+function homeNext() { // sin citas: ese sitio lo ocupa lo que viene
+  const now = today(), l = sortTasks(state.tasks.filter((t) => !t.done && t.due > now)).slice(0, 2);
+  return `<div class="proximas">${l.map((t) => `<p><span>${capital(dueLabel(t.due))}</span>${esc(t.text)}</p>`).join("")}<button type="button" class="accion" data-go="books">Escribir un resumen</button></div>`;
 }
 
-/* Tareas de hoy: las que vencen hoy (hechas o no) y las vencidas sin hacer */
-function dayTasks(now) {
-  const list = state.tasks.filter((t) => t.due === now || (t.due && t.due < now && !t.done));
-  return { list, done: list.filter((t) => t.done).length, overdue: list.filter((t) => !t.done && t.due < now).length };
-}
+const homeBar = (f) => { const l = homeHabits(f), n = l.filter((x) => x.done).length; return `<i class="barra-dia" style="--v:${l.length ? n / l.length : 0}"></i>`; };
+const homeHabitsHTML = (f) => { const l = homeHabits(f); return l.length ? `<div class="pastillas" role="group" aria-label="Rutina">${l.map(({ item, done }) => `<button type="button" class="pastilla" data-action="home-habit" data-id="${esc(item.id)}" data-date="${f}" role="checkbox" aria-checked="${done}"><i></i><span>${esc(item.text)}</span></button>`).join("")}</div>` : ""; };
 
-/* Lo importante hoy: hasta 3 sin hacer (vencidas, de hoy y luego las de prioridad alta) */
-function focusTasks(now) {
-  const rank = (t) => (t.due && t.due < now ? 0 : t.due === now ? 1 : t.priority === "high" ? 2 : 9);
-  const pick = sortTasks(state.tasks.filter((t) => (!t.done || homeKeep.has(t.id)) && rank(t) < 9))
-    .sort((a, b) => rank(a) - rank(b) || (PRIO_RANK[a.priority] ?? 9) - (PRIO_RANK[b.priority] ?? 9));
-  return pick.slice(0, 3);
-}
-
-/* Racha de la rutina: días seguidos con todos los diarios hechos (hoy sin terminar no la rompe) */
-function routineStreak(now) {
-  if (!Routine.items(state.routine, "daily").length) return 0;
-  let n = 0, d = now;
-  for (let i = 0; i < 400; i++) {
-    const t = Routine.today(state.routine, d), rows = t.daily;
-    if (rows.length) {
-      const full = rows.every((r) => r.done);
-      if (full) n++;
-      else if (d !== now) break;
-    } else if (i > 60 && !n) break;
-    d = shiftDay(d, -1);
-  }
-  return n;
-}
-function shiftDay(s, k) { const d = new Date(s + "T00:00:00"); d.setDate(d.getDate() + k); return dateStr(d); }
-
-function homeTaskHTML(t, now) {
-  const late = t.due && t.due < now && !t.done;
-  const meta = late ? `Vencida · ${dueLabel(t.due)}` : t.due === now ? "Hoy" : t.due ? dueLabel(t.due) : "Sin fecha";
+function homeTaskHTML(t) {
   const prio = PRIORITIES.find((p) => p.key === t.priority);
   return `
     <li class="home-task ${t.done ? "done" : ""}" data-id="${esc(t.id)}" data-prio="${esc(t.priority || "")}">
       <button type="button" class="home-chk-btn" data-action="home-toggle" role="checkbox" aria-checked="${!!t.done}" aria-label="${esc(t.text)}">
         <span class="chk">${homeSvg("check", 3)}</span>
       </button>
-      <div class="home-task-body">
-        <span class="home-task-title">${RT.toHTML(t.text, t.marks)}</span>
-        <span class="home-task-meta ${late ? "late" : ""}">${esc(meta)}</span>
-      </div>
+      <button type="button" class="home-task-title" data-action="home-open">${RT.toHTML(t.text, t.marks)}</button>
+      ${taskDato(t, false)}
       <span class="dot" ${prio ? `role="img" aria-label="Prioridad ${esc(prio.label.toLowerCase())}"` : 'aria-hidden="true"'}></span>
     </li>`;
 }
@@ -77,95 +67,33 @@ function homeTaskHTML(t, now) {
 function renderHome() {
   const el = $("#tab-home");
   if (!el || state.tab !== "home") return;
-  const now = today(), d = new Date();
-  const eyebrow = $("#page-eyebrow");
-  if (eyebrow) {
-    eyebrow.textContent = greeting(d.getHours());
-    eyebrow.classList.remove("hidden");
-  }
-  $("#page-title").textContent = formatHomeDate(d);
+  const now = today(), days = homeDays(), pc = PC.matches;
+  const f = !pc && days.includes(homeDay) ? homeDay : now;
+  const list = dayTasks(f), left = list.filter((t) => !t.done).length, habits = homeHabits(f), hechos = habits.filter((x) => x.done).length;
+  $("#page-title").textContent = formatHomeDate(f);
+  $("#page-sub").textContent = f < now ? (habits.length ? `Rutina ${hechos} de ${habits.length}` : "Sin rutina ese día")
+    : left ? (f === now ? `${left} para hoy` : plural(left, "tarea", "tareas")) : list.length ? "Todo listo" : f === now ? "Nada para hoy" : "Sin tareas";
 
-  const tk = dayTasks(now), rt = Routine.today(state.routine, now);
-  const total = tk.list.length + rt.total, doneAll = tk.done + rt.done;
-  const ratio = total ? doneAll / total : 0;
+  const r = homeReading(), tope = pc ? 4 : 5, resto = list.length - tope;
+  const frase = r && r.cita ? homePhrase(r) : homeNext();
+  const tareas = list.length ? `<ul class="home-focus">${list.slice(0, tope).map(homeTaskHTML).join("")}${resto > 0 ? `<li><button type="button" class="accion" data-go="tasks">${resto} más para hoy</button></li>` : ""}</ul>` : "";
+  const semana = `<div class="semana" role="group" aria-label="Días de la semana">${days.map((d) => {
+    const n = dueThatDay(d).length, luego = d > now, h = homeHabits(d);
+    return `<button type="button" class="dia-sem" data-action="home-day" data-date="${d}" aria-pressed="${d === f}" aria-label="${formatHomeDate(d)}, ${luego ? plural(n, "tarea", "tareas") : `rutina ${h.filter((x) => x.done).length} de ${h.length}`}">${luego ? `<b${n ? "" : ' class="nada"'}>${n || ""}</b>` : homeBar(d)}<span>${homeShort(d)}</span></button>`;
+  }).join("")}</div>`;
+  const banda = () => `<div class="home-banda" aria-label="Tu semana">${days.map((d) => {
+    const l = dueThatDay(d), m = l.slice(0, l.length > 4 ? 3 : 4), h = homeHabits(d);
+    const dentro = d === now ? homeHabitsHTML(d) || "<small>Sin rutina</small>" : d < now ? `${homeBar(d)}<small>${h.length ? `${h.filter((x) => x.done).length} de ${h.length}` : ""}</small>`
+      : l.length ? `<ul style="--lineas:${l.length === 1 ? 5 : l.length === 2 ? 2 : 1}">${m.map((t) => `<li><button type="button" data-action="home-open" data-id="${esc(t.id)}" title="${esc(t.text)}">${esc(t.text)}</button></li>`).join("")}${l.length > m.length ? `<li><button type="button" class="accion" data-go="tasks">${l.length - m.length} más</button></li>` : ""}</ul>` : "<small>Libre</small>";
+    return `<div class="col"${d === now ? " data-hoy" : ""}><b>${homeShort(d)} ${homeDate(d).getDate()}</b>${dentro}</div>`;
+  }).join("")}</div>`;
 
-  const focus = focusTasks(now);
-  const streak = routineStreak(now);
-  const wkKey = Routine.weekKey(now), wk = Routine.weekStats(state.routine, wkKey, now);
-  const hasRoutine = Routine.items(state.routine).length > 0;
-  const c = Work.counts(state.work), active = c.review + c.applied + c.replied;
-  const soon = Work.closingSoon(state.work, now, 3).length;
-  const income = Work.monthTotal(state.work, now.slice(0, 7));
-  const booksReal = state.books.filter((x) => !x.isNew);
-  const readingBook = Reading.reading(booksReal).sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
-  const lastBook = readingBook || [...booksReal].sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0))[0];
-
-  const pendingAll = state.tasks.filter((t) => !t.done).length, todayLeft = tk.list.length - tk.done;
-  const area = (go, cls, icon, name, info, view = "") => `<button type="button" class="area ${cls}" data-go="${go}"${view ? ` data-view="${view}"` : ""}>
-      <span class="area-ico" aria-hidden="true">${homeSvg(icon)}</span>
-      <span class="area-name">${name}</span>
-      <span class="area-info">${info}</span>
-    </button>`;
-  const hot = (txt) => `<em class="hot">${txt}</em>`;
-  const pendInfo = (todayLeft > 0 || tk.overdue > 0)
-    ? [todayLeft ? `${todayLeft} hoy` : "", tk.overdue ? hot(plural(tk.overdue, "vencida", "vencidas")) : ""].filter(Boolean).join(" · ")
-    : (pendingAll ? plural(pendingAll, "pendiente", "pendientes") : "Nada para hoy");
-  const rutInfo = hasRoutine
-    ? (rt.total ? `${rt.done} de ${rt.total}${streak ? ` · racha ${streak} d` : ""}` : "Sin hábitos hoy")
-    : "Sin hábitos hoy";
-  const tiles = [
-    area("tasks", "t-tasks", "tasks", "Pendientes", pendInfo),
-    area("routine", "t-routine", "routine", "Rutina", rutInfo),
-    income.count
-      ? area("work", "t-work", "work", "Ingresos", Work.money(income.total), "income")
-      : area("work", "t-work", "work", "Trabajo",
-        active ? (soon ? hot(`${plural(soon, "oferta cierra", "ofertas cierran")} pronto`) : plural(active, "oferta activa", "ofertas activas")) : "Sin ofertas", "opps"),
-    area("books", "t-books", "book", "Resúmenes",
-      lastBook ? `<span class="area-book">${RT.toHTML(lastBook.title, lastBook.titleMarks) || "Sin título"}</span>` : "Sin resúmenes"),
-  ];
-
-  const bars = wk.days.map((x, i) => {
-    const v = x.total ? x.done / x.total : 0;
-    const isToday = wk.dates && wk.dates[i] === now;
-    const barRatio = x.state === "future" || !x.total ? 0.05 : Math.max(0.06, v);
-    const label = isToday ? "hoy" : (Routine.DAY_NAME[i] || "").slice(0, 3);
-    return `<div class="${isToday ? "today" : x.state === "future" ? "future" : ""}">
-      <i style="--v:${barRatio}" role="img" aria-label="${esc(isToday ? "Hoy" : Routine.DAY_NAME[i])}: ${x.done} de ${x.total}"></i>
-      <small>${esc(label)}</small>
-    </div>`;
-  }).join("");
-
-  const allFocusDone = focus.length > 0 && focus.every((t) => t.done);
-
-  el.innerHTML = `
-    <div class="home">
-      ${typeof claudeHomeStrip === "function" ? claudeHomeStrip() : ""}
-      ${total ? `
-      <div class="home-pulse">
-        <p class="home-pulse-text" aria-live="polite">${doneAll} de ${total} hecho${total === 1 ? "" : "s"} hoy</p>
-        <div class="home-pulse-bar" role="progressbar" aria-label="Avance de hoy" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${doneAll}">
-          <span style="--p:${ratio}"></span>
-        </div>
-      </div>` : ""}
-      <div class="home-main-col">
-        <section class="home-day" aria-label="Lo importante hoy">
-          <h2 class="home-day-title">Lo importante hoy</h2>
-          ${focus.length
-            ? `<ul class="home-focus">${focus.map((t) => homeTaskHTML(t, now)).join("")}</ul>${allFocusDone ? `<p class="home-done-msg">Listo por hoy.</p>` : ""}`
-            : `<p class="home-empty"><span>Nada pendiente para hoy.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="home-qc">Anotar algo</button></p>`}
-        </section>
-        <nav class="home-areas" aria-label="Tus áreas">
-          <h2 class="home-areas-title">Tus áreas</h2>
-          ${tiles.join("")}
-        </nav>
-      </div>
-      ${hasRoutine ? `
-      <aside class="home-week" aria-label="Tu semana">
-        <h2>Tu semana</h2>
-        <div class="week-bars" role="img" aria-label="Cumplimiento de la rutina cada día de esta semana">${bars}</div>
-      </aside>` : ""}
-    </div>`;
+  const cls = ["home", !left && "libre", list.length && list.length < 3 && "pocas", list.length > 3 && "muchas"].filter(Boolean).join(" ");
+  el.innerHTML = pc
+    ? `<div class="${cls}"><div class="home-hoy">${tareas || homeLast(r)}</div><div class="home-lado">${frase}</div>${banda()}</div>`
+    : `<div class="${cls}"><div class="leer">${frase}${list.length > 1 || f < now ? "" : homeLast(r)}</div>${semana}${tareas}${f > now ? "" : homeHabitsHTML(f)}</div>`;
 }
+PC.addEventListener("change", () => renderHome());
 
 /* El avance vive en Inicio; en Pendientes se mantiene vacío sin romper referencias */
 function renderTaskProgress() {
@@ -178,7 +106,6 @@ function renderTaskProgress() {
 $("#tab-home").addEventListener("click", (e) => {
   const go = e.target.closest("[data-go]");
   if (go) {
-    if (go.dataset.view) state.workView = go.dataset.view;
     showTab(go.dataset.go);
     return;
   }
@@ -190,14 +117,25 @@ $("#tab-home").addEventListener("click", (e) => {
     const t = state.tasks.find((x) => x.id === id);
     if (!t) return;
     t.done = !t.done;
-    if (t.done && state.settings.estilo === "vivo" && navigator.vibrate) navigator.vibrate(8);
     homeKeep.add(t.id);
     commitTasks();
     renderTasks();
     renderHome();
-  } else if (btn.dataset.action === "home-qc") {
-    if (window.QuickCapture) QuickCapture.open();
-    else { showTab("tasks"); setTimeout(() => $("#task-input")?.focus(), 50); }
+  } else if (btn.dataset.action === "home-day") {
+    homeDay = btn.dataset.date;
+    renderHome();
+    $(`#tab-home [data-date="${homeDay}"]`)?.focus({ preventScroll: true });
+  } else if (btn.dataset.action === "home-open") {
+    const t = state.tasks.find((x) => x.id === (btn.dataset.id || btn.closest("[data-id]")?.dataset.id));
+    if (!t) return;
+    if (PC.matches) { state.menuTask = t.id; showTab("tasks"); } else openFicha(t);
+  } else if (btn.dataset.action === "home-habit") {
+    const item = Routine.items(state.routine, "daily").find((x) => x.id === btn.dataset.id);
+    if (item && Routine.toggle(state.routine, item, btn.dataset.date, Date.now())) {
+      commitRoutine();
+      renderHome();
+      $(`#tab-home .pastilla[data-id="${CSS.escape(item.id)}"]`)?.focus({ preventScroll: true });
+    }
   } else if (btn.dataset.action === "home-add") {
     openSheet("#home-add");
   }
@@ -210,10 +148,10 @@ $("#home-add").addEventListener("click", (e) => {
   closeSheet("#home-add");
   const kind = b.dataset.add;
   if (kind === "task") { showTab("tasks"); setTimeout(() => $("#task-input").focus(), 50); }
-  if (kind === "routine") { showTab("routine"); openRoutineSheet(null); }
-  if (kind === "work") { state.workView = "opps"; showTab("work"); openWorkSheet(null); }
-  if (kind === "income") { state.workView = "income"; showTab("work"); $("#work-body [data-action=inc-add]")?.click(); }
-  if (kind === "book") { showTab("books"); $("#new-book").click(); }
+  if (kind === "routine") { showTab("routine"); openHabit(null); }
+  if (kind === "work") { showTab("work"); openWorkSheet(null); }
+  if (kind === "income") { showTab("work"); openIncomeSheet(null); }
+  if (kind === "book") { showTab("books"); createNewBook(); }
 });
 
 $("#home-add .add-grid").innerHTML = [
@@ -223,4 +161,3 @@ $("#home-add .add-grid").innerHTML = [
 
 renderTaskProgress();
 if (state.tab === "home") renderHome();
-if (state.tab === "routine") renderRoutine(); // se dibujó antes de cargar este archivo: falta la racha

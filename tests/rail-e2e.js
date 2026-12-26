@@ -16,33 +16,37 @@ const muchos = { id: 'm', title: 'Libro con muchas reglas', author: '', template
   doc: Array.from({ length: 30 }, (_, i) => [{ id: 'm' + i, type: 'h2', text: 'Regla ' + (i + 1) }, { id: 'mp' + i, type: 'p', text: 'Texto.' }]).flat() };
 (async () => {
   const b = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
-  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, colorScheme: 'dark', hasTouch: true });
-  const p = await ctx.newPage();
-  const errs = []; p.on('pageerror', (e) => errs.push(e.message));
-  await p.addInitScript((books) => { if (!localStorage.getItem('prod.books')) localStorage.setItem('prod.books', JSON.stringify(books)); }, [reglas, titulos, muchos]);
-  await p.goto('http://localhost:8123/');
   const ok = (n) => console.log('OK', n);
-  const open = async (title) => { await p.click('.nav-btn[data-tab=books]'); await p.click(`.book-open:has-text("${title}")`); await p.waitForSelector('#book-page:not(.hidden)'); };
-  const labels = () => p.$$eval('#book-page .dot-rail button', (bs) => bs.map((x) => x.getAttribute('aria-label')));
+  const errs = [];
+  async function abrir(book, theme = 'dark') {
+    const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, colorScheme: theme, hasTouch: true });
+    const p = await ctx.newPage(); p.on('pageerror', (e) => errs.push(e.message));
+    await p.addInitScript((bk) => { if (!localStorage.getItem('prod.books')) localStorage.setItem('prod.books', JSON.stringify([bk])); }, book);
+    await p.goto('http://localhost:8123/'); await p.click('.nav-btn[data-tab=books]'); await p.waitForSelector('#book-read .free-body');
+    return p;
+  }
+  const labels = (p) => p.$$eval('#book-read .dot-rail button', (bs) => bs.map((x) => x.getAttribute('aria-label')));
 
-  await open('Libro con reglas');
-  assert.deepStrictEqual(await labels(), ['Ir a Regla 1. Primera', 'Ir a Regla 2. Segunda', 'Ir a Regla 3. Tercera', 'Ir a Regla 1. Otra primera']); ok('un punto por regla, también en el capítulo 2');
+  let p = await abrir(reglas);
+  assert.deepStrictEqual(await labels(p), ['Ir a Regla 1. Primera', 'Ir a Regla 2. Segunda', 'Ir a Regla 3. Tercera', 'Ir a Regla 1. Otra primera']); ok('un punto por regla, también en el capítulo 2');
   if (process.env.SHOT) await p.screenshot({ path: process.env.SHOT });
-  await p.click('#book-page .dot-rail button:nth-child(3)'); await p.waitForTimeout(1200);
-  const top = await p.$eval('#book-page .blk[data-id="r13"]', (e) => e.getBoundingClientRect().top); assert(top > -4 && top < 200, 'la regla 3 queda arriba: ' + top);
-  assert.strictEqual(await p.$eval('#book-page .dot-rail button.active', (e) => e.dataset.target), 'r13'); ok('el punto lleva a la regla y queda activo');
-  await p.click('#book-back');
+  await p.click('#book-read .dot-rail button:nth-child(3)'); await p.waitForTimeout(1200);
+  const top = await p.$eval('#book-read .blk[data-id="r13"]', (e) => e.getBoundingClientRect().top); assert(top > -4 && top < 240, 'la regla 3 queda arriba: ' + top);
+  assert.strictEqual(await p.$eval('#book-read .dot-rail button.active', (e) => e.dataset.target), 'r13'); ok('el punto lleva a la regla y queda activo');
+  await p.context().close();
 
-  await open('Libro con títulos');
-  assert.deepStrictEqual(await labels(), ['Ir a Inicio', 'Ir a Final']); ok('con un solo subtítulo siguen los puntos por título, como antes');
-  await p.click('#book-page .dot-rail button:nth-child(2)'); await p.waitForTimeout(1200);
-  assert.strictEqual(await p.$eval('#book-page .dot-rail button.active', (e) => e.dataset.target), 'h1b'); ok('y llevan a su título');
-  await p.click('#book-back');
+  p = await abrir(titulos);
+  assert.deepStrictEqual(await labels(p), ['Ir a Inicio', 'Ir a Final']); ok('con un solo subtítulo siguen los puntos por título, como antes');
+  await p.click('#book-read .dot-rail button:nth-child(2)'); await p.waitForTimeout(1200);
+  assert.strictEqual(await p.$eval('#book-read .dot-rail button.active', (e) => e.dataset.target), 'h1b'); ok('y llevan a su título');
+  await p.context().close();
 
-  await open('Libro con muchas reglas');
-  assert.strictEqual((await labels()).length, 30); assert(await p.locator('#book-page .dot-rail.dense').count() === 1);
-  const h = await p.$eval('#book-page .dot-rail', (e) => e.getBoundingClientRect().height); assert(h <= 600, 'alto del carril: ' + h); ok('con muchas reglas los puntos se juntan y caben');
+  p = await abrir(muchos);
+  assert.strictEqual((await labels(p)).length, 30); assert(await p.locator('#book-read .dot-rail.dense').count() === 1);
+  const r = await p.$eval('#book-read .dot-rail', (e) => ({ h: e.getBoundingClientRect().height, bh: e.querySelector('button').getBoundingClientRect().height }));
+  assert(r.h <= 844 - 150, 'alto del carril: ' + r.h); assert(r.bh >= 28, 'los puntos no se achican'); ok('con muchas reglas el carril cabe y se desplaza, sin achicar los puntos');
   assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); ok('sin scroll horizontal');
+  await p.context().close();
   assert.deepStrictEqual(errs, []);
   await b.close();
   console.log('todas las pruebas del carril pasan');

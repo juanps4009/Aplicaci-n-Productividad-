@@ -12,17 +12,17 @@ const assert = require('assert');
 
   // ---- tema (interruptor)
   const bg = ()=>p.evaluate(()=>getComputedStyle(document.body).backgroundColor);
-  assert.strictEqual(await bg(),'rgb(243, 244, 246)'); ok('primera vez = tema del sistema (claro)');
-  await p.click('#open-settings'); await p.click('#theme-switch');
-  assert.strictEqual(await bg(),'rgb(13, 15, 20)'); ok('interruptor → oscuro');
-  await p.click('#close-settings'); await p.reload(); assert.strictEqual(await bg(),'rgb(13, 15, 20)'); ok('tema persiste');
-  await p.click('#open-settings'); await p.click('#theme-switch'); await p.click('#close-settings'); assert.strictEqual(await bg(),'rgb(243, 244, 246)');
+  assert.strictEqual(await bg(),'rgb(255, 255, 255)'); ok('primera vez = tema del sistema (claro)');
+  await p.click('#open-settings'); await p.click('#theme-switch [data-v=true]');
+  assert.strictEqual(await bg(),'rgb(19, 22, 27)'); ok('interruptor → oscuro');
+  await p.click('#close-settings'); await p.reload(); assert.strictEqual(await bg(),'rgb(19, 22, 27)'); ok('tema persiste');
+  await p.click('#open-settings'); await p.click('#theme-switch [data-v=false]'); await p.click('#close-settings'); assert.strictEqual(await bg(),'rgb(255, 255, 255)');
 
   // ---- tarea vence 9 oct
   await p.setViewportSize({width:1280,height:800}); // el campo de arriba solo existe en computador; en el celular se usa + Anotar
   await p.fill('#task-input','Entregar informe'); await p.fill('#task-due','2026-10-09'); await p.click('#task-form button[type=submit]');
   await p.click('.task-item [data-action=menu-task]');
-  assert.strictEqual(await p.locator('#task-menu .menu-list > button').allInnerTexts().then(a=>a.join('|')),'Editar|Notas|Recordatorio|Eliminar'); ok('menú ⋮: Editar | Notas | Recordatorio | Eliminar');
+  assert.strictEqual(await p.locator('#task-menu .par h3').allInnerTexts().then(a=>a.join('|')),'Prioridad|Fecha|Aviso|Notas'); assert(await p.locator('#ficha-text').isVisible()); assert.strictEqual(await p.innerText('#menu-delete'),'Eliminar tarea'); ok('ficha: título | Prioridad | Fecha | Aviso | Notas | Eliminar');
   await p.click('#menu-remind');
   await p.click('[data-action=rem-add]');
   // fecha y hora exactas: 7 oct 3pm

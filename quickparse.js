@@ -1,5 +1,5 @@
 "use strict";
-/* Captura rápida: entiende frases en español como «mañana 9am llamar a Ana !» y decide a dónde van.
+/* Captura rápida: entiende frases en español como «mañana 9am llamar a Ana !!» y decide a dónde van.
    Lógica pura (sin DOM): la usa capture.js y se prueba con Node (tests/quickparse-test.js).
 
    parse(texto, ahora) → {
@@ -102,8 +102,8 @@
     take(`${B}(cap[ií]tulo|cap\\.?)\\s?(\\d{1,3})${E}`, "read", (m) => { out.chapter = Number(m[2]); });
 
     // Prioridad y aviso
-    take(`${B}(urgente|importante|prioridad alta)${E}|(?<=^|\\s)(!!!|!alta|!)(?=\\s|$)`, "prio", () => { out.priority = "high"; });
-    take(`(?<=^|\\s)(!!|!media)(?=\\s|$)|${B}prioridad media${E}`, "prio", () => { out.priority = "medium"; });
+    take(`${B}(urgente|importante|prioridad alta)${E}|(?<=^|\\s)(!!!?|!alta)(?=\\s|$)`, "prio", () => { out.priority = "high"; });
+    take(`(?<=^|\\s)(!|!media)(?=\\s|$)|${B}prioridad media${E}`, "prio", () => { out.priority = "medium"; });
     take(`(?<=^|\\s)!baja(?=\\s|$)|${B}prioridad baja${E}`, "prio", () => { out.priority = "low"; });
     take(`${B}(recu[eé]rdame|recordarme|av[ií]same|con aviso)${E}`, "rem", () => { out.remind = true; });
 
@@ -112,8 +112,8 @@
       out.time = /mañana/.test(m[0]) ? "09:00" : /tarde/.test(m[0]) ? "15:00" : /noche/.test(m[0]) ? "20:00" : "12:00";
     });
     take(`${B}en (\\d+|un|una|media) (horas?|minutos?|min)${E}`, "time", (m) => {
-      const n = m[1] === "media" ? 30 : num(m[1]);
-      const at = new Date(now.getTime() + (/h/.test(m[2]) ? n * 60 : n) * 60000);
+      const min = m[1] === "media" ? 30 : num(m[1]) * (/h/.test(m[2]) ? 60 : 1);
+      const at = new Date(now.getTime() + min * 60000);
       out.time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
       if (!out.due) out.due = dateKey(at);
     });

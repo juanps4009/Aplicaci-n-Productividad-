@@ -1,37 +1,23 @@
 "use strict";
 /* Captura rápida: un botón «Anotar» (y Ctrl+K o «/» en el computador) abre una hoja con un solo campo que entiende
-   frases como «mañana 9am llamar a Ana !» (quickparse.js), resalta lo que entendió y lo guarda donde corresponde:
+   frases como «mañana 9am llamar a Ana !!» (quickparse.js), dice qué entendió y lo guarda donde corresponde:
    Pendientes, Rutina, Oportunidades o Ingresos (si la app ya los tiene). Usa las funciones de app.js (cargar después de app.js). */
 (function () {
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const DOW = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
   const MON3 = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-  const PRIO = { high: "Alta", medium: "Media", low: "Baja" };
-  const ICON = {
-    cal: '<path d="M4 6.5h16v13H4zM4 10.5h16M8 4v4M16 4v4"/>',
-    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
-    flag: '<path d="M5 21V4h11l-2 4 2 4H5"/>',
-    bell: '<path d="M6 16v-5a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>',
-    repeat: '<path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v4.5h-4.5"/>',
-    brief: '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7"/>',
-    list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
-    link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
-    x: '<path d="M7 7l10 10M17 7L7 17"/>',
-    plus: '<path d="M12 5v14M5 12h14"/>',
-    coin: '<circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.5 0-2.5.8-2.5 1.9 0 2.6 5 1.4 5 4.2 0 1.1-1.1 1.9-2.5 1.9-1.2 0-2.2-.5-2.7-1.4M12 6.5V8M12 16v1.5"/>',
-    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
-  };
+  const ICON = { x: '<path d="M7 7l10 10M17 7L7 17"/>', plus: '<path d="M12 5v14M5 12h14"/>' };
   const ic = (n) => `<svg viewBox="0 0 24 24" class="qc-i" aria-hidden="true">${ICON[n]}</svg>`;
 
   /* ---------- adaptador con app.js ---------- */
   const has = (name) => { try { return typeof eval(name) !== "undefined"; } catch { return false; } }; // eslint-disable-line no-eval
   const todayKey = () => QuickParse.dateKey(new Date());
   const KINDS = [
-    { k: "task", label: "Pendiente", icon: "list", tab: "tasks", ok: () => has("state") && has("persistTasks") },
-    { k: "routine", label: "Rutina", icon: "repeat", tab: "routine", ok: () => has("Routine") && has("commitRoutine") },
-    { k: "opp", label: "Oportunidad", icon: "brief", tab: "work", ok: () => has("Work") && has("commitRoutine") },
-    { k: "income", label: "Ingreso", icon: "coin", tab: "work", ok: () => has("Work") && typeof Work.addIncome === "function" },
+    { k: "task", label: "Pendiente", tab: "tasks", ok: () => has("state") && has("persistTasks") },
+    { k: "routine", label: "Rutina", tab: "routine", ok: () => has("Routine") && has("commitRoutine") },
+    { k: "opp", label: "Oportunidad", tab: "work", ok: () => has("Work") && has("commitRoutine") },
+    { k: "income", label: "Ingreso", tab: "work", ok: () => has("Work") && typeof Work.addIncome === "function" },
   ];
   const money = (n) => "$ " + Math.round(n).toLocaleString("es-CO").replace(/,/g, ".");
   const kindOf = (k) => KINDS.find((x) => x.k === k);
@@ -71,7 +57,6 @@
     if (!p.amount) return null;
     const rec = Work.addIncome(state.work, { client: p.title || "Cliente", amount: p.amount, date: p.due || todayKey(), type: p.itype || "claude" }, Date.now(), uid());
     if (!rec) return null;
-    if ("workView" in state) state.workView = "income";
     commitRoutine(); rerender("work");
     return { id: rec.id, undo: () => { state.work = state.work.filter((r) => r.id !== rec.id); commitRoutine(); rerender("work"); } };
   }
@@ -113,30 +98,28 @@
   }
 
   /* ---------- la hoja ---------- */
-  const EXAMPLES = ["mañana 9am llamar a Ana !", "cada lunes revisar ofertas en Workana", "viernes a las 4 entregar transcripción recuérdame", "oferta traductor remoto cierra el viernes"];
-  let override = null;
+  const EXAMPLES = ["mañana 9am llamar a Ana !!", "cada lunes revisar ofertas en Workana", "viernes a las 4 entregar transcripción recuérdame", "oferta traductor remoto cierra el viernes"];
+  const NOMBRE = { date: "la fecha", time: "la hora", rem: "el aviso", rut: "la repetición", money: "el monto", url: "el enlace" };
+  let override = null, nivel = "", moviendo = false; // lo que se cambió a mano: destino y prioridad
   const sheet = document.createElement("div");
   sheet.id = "qc-sheet"; sheet.className = "sheet-backdrop qc-backdrop hidden";
   sheet.innerHTML = `<div class="sheet qc-sheet" role="dialog" aria-modal="true" aria-label="Anotar algo nuevo">
-    <div class="qc-grab" aria-hidden="true"></div>
-    <div class="qc-field"><div class="qc-mirror" aria-hidden="true"></div>
-      <textarea id="qc-input" class="qc-input" rows="1" placeholder="Escribe lo que sea…" aria-label="Qué quieres anotar" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></textarea></div>
     <div id="qc-body"></div>
-    <div class="qc-foot"><span class="qc-hint" id="qc-hint"></span><button type="button" class="btn-primary qc-save" id="qc-save">Guardar</button></div>
+    <div class="qc-field"><textarea id="qc-input" class="qc-input" rows="1" aria-label="Qué quieres anotar" autocomplete="off" autocapitalize="sentences" enterkeyhint="done"></textarea>
+      <button type="button" class="qc-save" id="qc-save" aria-label="Guardar">${ic("plus")}</button></div>
   </div>`;
   const fab = document.createElement("button");
   fab.type = "button"; fab.id = "qc-fab"; fab.className = "qc-fab";
   fab.setAttribute("aria-label", "Anotar algo nuevo");
-  fab.innerHTML = `${ic("plus")}<span>Anotar</span>`;
+  fab.innerHTML = `<span></span><kbd aria-hidden="true">/</kbd><i>${ic("plus")}</i>`;
   document.body.append(sheet, fab);
-  const input = $("#qc-input", sheet), body = $("#qc-body", sheet), mirror = $(".qc-mirror", sheet), saveBtn = $("#qc-save", sheet);
+  const input = $("#qc-input", sheet), body = $("#qc-body", sheet), saveBtn = $("#qc-save", sheet);
 
   const isOpen = () => !sheet.classList.contains("hidden");
   function open(prefill = "") {
-    override = null;
+    override = null; nivel = ""; moviendo = false;
     input.value = prefill;
     if (typeof openSheet === "function") openSheet("#qc-sheet"); else sheet.classList.remove("hidden");
-    $("#qc-hint", sheet).textContent = matchMedia("(pointer: fine)").matches ? "Enter guarda · Esc cierra" : "Toca un color para quitarlo";
     update();
     requestAnimationFrame(() => { input.focus(); input.setSelectionRange(input.value.length, input.value.length); });
   }
@@ -146,57 +129,47 @@
     input.blur();
   }
 
+  /* La frase leída, con lo que se haya cambiado a mano */
+  function leer(raw) {
+    const p = QuickParse.parse(raw), kind = override || p.kind, k = kindOf(kind);
+    if (nivel) p.priority = nivel;
+    return { p, kind: k && k.ok() ? kind : "task" };
+  }
+  function donde(p, kind) {
+    const dia = (s) => dateLabel(s).toLowerCase();
+    if (kind === "routine") return "Va a Rutina, " + recLabel(p.rec).toLowerCase();
+    if (kind === "income") return p.amount ? `Va a Ingresos, ${money(p.amount)}, ${p.due ? dia(p.due) : "hoy"}${p.itype === "presencial" ? ", presencial" : ""}` : "Va a Ingresos. Falta el monto, por ejemplo $150.000";
+    if (kind === "opp") return `Va a Oportunidades, ${p.closes || p.due ? "cierra " + dia(p.closes || p.due) : "sin fecha de cierre"}`;
+    const hora = p.time || (p.remind ? "09:00" : "");
+    return `Va a Pendientes, ${p.due || hora ? (p.due ? dia(p.due) : "hoy") : "sin fecha"}${hora ? ` a las ${Reminders.fmtHora(hora).replace(" ", "\u00a0")}` : ""}`;
+  }
+
   function update() {
-    const v = input.value, p = QuickParse.parse(v);
-    let html = "", last = 0;
-    p.spans.forEach((s) => { html += esc(v.slice(last, s.s)) + `<mark class="qc-mk qc-${s.type}">${esc(v.slice(s.s, s.e))}</mark>`; last = s.e; });
-    mirror.innerHTML = html + esc(v.slice(last)) + " ";
+    const v = input.value;
     input.style.height = "auto"; input.style.height = input.scrollHeight + "px";
+    saveBtn.disabled = !v.trim();
     if (!v.trim()) {
-      body.innerHTML = `<p class="qc-label">Prueba con</p><div class="qc-examples">${EXAMPLES.map((x) => `<button type="button" class="qc-example" data-qc="example" data-v="${esc(x)}">${ic("arrow")}${esc(x)}</button>`).join("")}</div>`;
-      saveBtn.disabled = true; return;
+      body.innerHTML = `<p class="nota">Escribe como hablas. Toca un ejemplo</p>${EXAMPLES.map((x) => `<button type="button" class="qc-example" data-qc="example" data-v="${esc(x)}">${esc(x)}</button>`).join("")}`;
+      return;
     }
-    saveBtn.disabled = false;
-    let kind = override || p.kind;
-    if (!kindOf(kind) || !kindOf(kind).ok()) kind = "task";
-    const chips = [];
-    const span = (type) => p.spans.find((s) => s.type === type);
-    const chip = (cls, icon, label, sp) => chips.push(`<button type="button" class="qc-chip qc-c-${cls}" ${sp ? `data-qc="unspan" data-s="${sp.s}" data-e="${sp.e}" aria-label="Quitar ${esc(label)}"` : "tabindex=\"-1\""}>${ic(icon)}${esc(label)}${sp ? ic("x") : ""}</button>`);
-    if (kind === "task") {
-      if (p.due) chip("date", "cal", dateLabel(p.due), span("date")); else if (p.time || p.remind) chip("date", "cal", "Hoy");
-      if (p.time) chip("date", "clock", "Aviso " + p.time, span("time"));
-      else if (p.remind) chip("rem", "bell", "Aviso 09:00", span("rem"));
-      if (p.priority) chip("prio", "flag", PRIO[p.priority], span("prio"));
-    } else if (kind === "routine") {
-      chip("rut", "repeat", recLabel(p.rec), span("rut"));
-    } else if (kind === "opp") {
-      const c = p.closes || p.due;
-      chip("opp", "clock", c ? "Cierra " + dateLabel(c).toLowerCase() : "Sin fecha de cierre", span("date"));
-      if (p.url) { try { chip("opp", "link", new URL(p.url).hostname.replace(/^www\./, ""), span("url")); } catch { /* enlace raro: se ignora */ } }
-    } else if (kind === "income") {
-      chip("rut", "coin", p.amount ? money(p.amount) : "Falta el monto, por ejemplo $150.000", span("money"));
-      chip("opp", "brief", p.itype === "presencial" ? "Presencial" : "Con Claude");
-      chip("date", "cal", p.due ? dateLabel(p.due) : "Hoy", span("date"));
-    }
-    const where = { task: "Pendientes", routine: "Rutina", opp: "Oportunidades", income: "Ingresos" }[kind];
-    body.innerHTML = `<div class="qc-preview"><p class="qc-label">Va a ${where}</p>
-      <p class="qc-title ${p.title ? "" : "qc-empty"}">${esc(p.title || "Sigue escribiendo…")}</p>${chips.length ? `<div class="qc-chips">${chips.join("")}</div>` : ""}</div>
-      <p class="qc-label">¿Va en otro lugar?</p><div class="qc-dest" role="radiogroup">${KINDS.filter((x) => x.ok()).map((x) => `<button type="button" class="qc-chip" role="radio" data-qc="kind" data-v="${x.k}" aria-checked="${x.k === kind}">${ic(x.icon)}${x.label}</button>`).join("")}</div>`;
+    const { p, kind } = leer(v);
+    const quitar = p.spans.filter((x) => NOMBRE[x.type]).map((x) => { const t = esc(v.slice(x.s, x.e).trim()); return `<button type="button" class="qc-quitar" data-qc="unspan" data-s="${x.s}" data-e="${x.e}" aria-label="Quitar ${NOMBRE[x.type]}: ${t}"><span>${t}</span>${ic("x")}</button>`; }).join("");
+    body.innerHTML = `<div class="qc-destino"><p class="qc-preview" aria-live="polite"><strong>${esc(p.title || (kind === "task" ? v.trim() : "Sigue escribiendo"))}</strong><span>${esc(donde(p, kind))}</span></p>${moviendo ? "" : '<button type="button" class="accion" data-qc="mover" aria-label="Guardarlo en otro lugar">Cambiar</button>'}</div>
+      ${moviendo ? `<div class="qc-mover" role="radiogroup" aria-label="Dónde se guarda">${KINDS.filter((x) => x.ok()).map((x) => `<button type="button" class="accion" role="radio" data-qc="kind" data-v="${x.k}" aria-checked="${x.k === kind}">${x.label}</button>`).join("")}</div>` : ""}
+      ${kind === "task" ? `<div class="niveles seg" role="radiogroup" aria-label="Prioridad">${prioChipsHTML(p.priority || "medium", "anotar")}</div>` : ""}${quitar ? `<div class="qc-leido">${quitar}</div>` : ""}`;
   }
 
   function save() {
     const raw = input.value.trim();
     if (!raw) return;
-    const p = QuickParse.parse(raw);
-    let kind = override || p.kind;
-    if (!kindOf(kind) || !kindOf(kind).ok()) kind = "task";
+    const { p, kind } = leer(raw);
     if (!p.title && kind !== "task") p.title = raw;
     let res = null;
     try { res = SAVE[kind](p, raw); } catch (e) { console.error(e); }
     if (!res) { toast(kind === "income" ? "Falta el monto. Escribe, por ejemplo, «cobré $150.000 Ana»." : "No se pudo guardar. Revisa el texto e inténtalo de nuevo."); return; }
     close();
     const tab = kindOf(kind).tab;
-    const msg = kind === "task" ? `Añadido a Pendientes${p.due ? " · " + dateLabel(p.due).toLowerCase() : ""}${p.time ? " " + p.time : ""}`
+    const msg = kind === "task" ? `Añadido a Pendientes${p.due ? " · " + dateLabel(p.due).toLowerCase() : ""}${p.time ? " " + Reminders.fmtHora(p.time) : ""}`
       : kind === "routine" ? "Añadido a tu rutina · " + recLabel(p.rec).toLowerCase()
       : kind === "income" ? `Ingreso de ${money(p.amount)} guardado` : "Oferta guardada · por revisar";
     if (typeof state !== "undefined" && state.tab !== tab) goTab(tab);
@@ -205,21 +178,24 @@
 
   sheet.addEventListener("click", (e) => {
     if (e.target === sheet) { close(); return; }
+    const n = e.target.closest(".prio-chip");
+    if (n) { nivel = n.dataset.prio; update(); input.focus(); return; }
     const b = e.target.closest("[data-qc]");
     if (!b) return;
+    if (b.dataset.qc === "mover") { moviendo = true; update(); $(".qc-mover [aria-checked=true]", body)?.focus({ preventScroll: true }); }
     if (b.dataset.qc === "example") { input.value = b.dataset.v; update(); input.focus(); }
-    if (b.dataset.qc === "kind") { override = b.dataset.v; update(); }
+    if (b.dataset.qc === "kind") { override = b.dataset.v; moviendo = false; update(); input.focus(); }
     if (b.dataset.qc === "unspan") {
       input.value = (input.value.slice(0, +b.dataset.s) + input.value.slice(+b.dataset.e)).replace(/\s{2,}/g, " ").replace(/^\s+/, "");
       update(); input.focus();
     }
   });
-  input.addEventListener("input", () => { override = null; update(); });
+  body.addEventListener("mousedown", (e) => { if (e.target.closest("button")) e.preventDefault(); }); // elegir una opción no cierra el teclado
+  input.addEventListener("input", () => { override = null; moviendo = false; update(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); }
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
   });
-  input.addEventListener("scroll", () => { mirror.scrollTop = input.scrollTop; });
   saveBtn.addEventListener("click", save);
   fab.addEventListener("click", () => open());
 
@@ -228,8 +204,13 @@
     const t = document.activeElement;
     const typing = t && (/INPUT|TEXTAREA|SELECT/.test(t.tagName) || t.isContentEditable);
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); isOpen() ? close() : open(); return; }
-    if (!typing && e.key === "/" && !isOpen() && !document.querySelector(".sheet-backdrop:not(.hidden), .page:not(.hidden)")) { e.preventDefault(); open(); }
+    if (!typing && e.key === "/" && !isOpen() && !document.querySelector(".sheet-backdrop:not(.hidden):not(body.con-ficha #task-menu), .page:not(.hidden)")) { // la ficha fija del computador no tapa nada
+      e.preventDefault(); open(); }
   });
 
-  window.QuickCapture = { open, close, toast };
+  function ejemplo(texto) { // el campo propone algo de la sección en la que estás
+    fab.querySelector("span").textContent = input.placeholder = `Anotar: ${texto || "mañana comprar pan"}`;
+  }
+  if (typeof EJEMPLOS !== "undefined" && typeof state !== "undefined") ejemplo(EJEMPLOS[state.tab]);
+  window.QuickCapture = { open, close, toast, ejemplo };
 })();

@@ -10,110 +10,107 @@ const assert = require('assert');
   const ok = (n) => console.log('OK', n);
   const stored = () => p.evaluate(() => JSON.parse(localStorage.getItem('prod.routine') || '[]'));
   const add = async (text, freq, offDays = []) => {
-    await p.locator('[data-action=rt-add]').scrollIntoViewIfNeeded();
     await p.click('[data-action=rt-add]'); await p.fill('#rt-text', text);
     if (freq !== 'daily') await p.click(`#rt-freq [data-freq=${freq}]`);
     for (const d of offDays) await p.click(`#rt-days [data-day="${d}"]`);
+    assert.strictEqual(await p.inputValue('#rt-text'), text); // cambiar frecuencia o días no borra lo escrito
     await p.click('[data-action=rt-save]');
   };
-  const row = (text) => p.locator('.rt-item', { hasText: text });
+  const row = (text) => p.locator('.pauta', { hasText: text }), reng = (text) => p.locator('.orden li', { hasText: text });
+  const hoy = (text) => row(text).locator('.tecla.hoy'), marcado = (l) => l.getAttribute('aria-checked');
+  const titulo = () => p.locator('#page-title').innerText(), sub = () => p.locator('#page-sub').innerText(), falta = () => p.locator('.falta-hoy button').allInnerTexts();
 
-  // ---- pestaña nueva, vacía al principio
+  // ---- pestaña vacía al principio
   assert.strictEqual(await p.locator('.nav-btn').count(), 5); await p.click('.nav-btn[data-tab=routine]');
-  assert.strictEqual(await p.locator('#page-title').innerText(), 'Rutina'); assert((await p.locator('#routine-body').innerText()).includes('Tu rutina está vacía')); ok('pestaña Rutina con estado vacío');
-  await p.click('[data-action=rt-add]'); await p.click('[data-action=rt-save]'); assert((await p.locator('#rt-error').innerText()).includes('Escribe')); await p.click('#routine-sheet-close');
+  assert.strictEqual(await titulo(), 'Sin hábitos'); assert.strictEqual(await p.locator('[data-action=rt-ejemplo]').count(), 3); ok('pestaña Rutina con estado vacío y ejemplos');
+  await p.locator('[data-action=rt-ejemplo]').first().click(); assert.strictEqual(await p.inputValue('#qc-input'), 'cada día leer'); await p.keyboard.press('Escape'); ok('un ejemplo abre «Anotar» ya escrito');
+  await p.click('[data-action=rt-add]'); await p.click('[data-action=rt-save]'); assert((await p.locator('#rt-error').innerText()).includes('Escribe')); await p.click('[data-action=rt-cancel]'); assert.strictEqual(await titulo(), 'Sin hábitos');
 
-  // ---- añadir pendientes de cada frecuencia
-  await add('Hacer resumen del libro', 'daily');
+  // ---- añadir hábitos de cada frecuencia
+  await add('Hacer resumen del libro', 'daily'); assert.strictEqual(await titulo(), '0 de 1 hoy');
   await p.click('[data-action=rt-edit]'); // el resto se añade desde «Editar»
   await add('Revisar oportunidades', 'daily', [2, 4, 6, 7]); // quita martes, jueves, sábado y domingo → lunes, miércoles, viernes
   await add('Ir al gimnasio', 'daily', [3]);                 // todos menos miércoles: hoy no toca
   await add('Planear la semana', 'weekly'); await add('Pagar cuentas', 'monthly');
-  assert.strictEqual(await p.locator('.rt-item.editing').count(), 5); assert((await row('Revisar oportunidades').innerText()).includes('lunes, miércoles, viernes'));
+  assert.strictEqual(await titulo(), 'Editar rutina'); assert.strictEqual(await sub(), '5 hábitos');
+  assert.strictEqual(await p.locator('.orden li').count(), 5); assert((await reng('Revisar oportunidades').innerText()).includes('lun, mié, vie'));
   await p.click('[data-action=rt-edit]');
-  assert.strictEqual(await p.locator('.rt-item').count(), 4); assert.strictEqual(await row('Ir al gimnasio').count(), 0); // hoy (miércoles) no toca
-  assert.strictEqual(await p.locator('#routine-count').innerText(), '0 de 4 hechos hoy');
-  assert.deepStrictEqual(await p.locator('.rt-group-head span:first-child').allInnerTexts(), ['Hoy', 'Esta semana', 'Este mes']);
-  ok('añadir pendientes diarios (con días), semanales y mensuales; hoy solo se ve lo que toca');
+  assert.strictEqual(await p.locator('.pauta').count(), 5); assert.strictEqual(await hoy('Ir al gimnasio').count(), 0); // hoy (miércoles) no toca
+  assert.strictEqual(await titulo(), '0 de 2 hoy'); assert.deepStrictEqual(await falta(), ['Hacer resumen del libro', 'Revisar oportunidades']);
+  assert.strictEqual(await row('Planear la semana').locator('small').innerText(), 'Esta semana'); assert.strictEqual(await row('Pagar cuentas').locator('small').innerText(), 'Octubre');
+  ok('añadir hábitos diarios (con días), semanales y mensuales; en lo de hoy solo cuenta lo que toca');
 
-  // ---- un toque marca, otro desmarca
-  await row('Hacer resumen del libro').locator('[data-action=rt-toggle]').click();
-  assert.strictEqual(await row('Hacer resumen del libro').evaluate((e) => e.classList.contains('done')), true); assert.strictEqual(await p.locator('#routine-count').innerText(), '1 de 4 hechos hoy');
-  assert.strictEqual(await row('Hacer resumen del libro').locator('[role=checkbox]').getAttribute('aria-checked'), 'true');
-  await row('Hacer resumen del libro').locator('[data-action=rt-toggle]').click(); assert.strictEqual(await p.locator('#routine-count').innerText(), '0 de 4 hechos hoy');
-  await row('Hacer resumen del libro').locator('[data-action=rt-toggle]').click(); await row('Planear la semana').locator('[data-action=rt-toggle]').click(); await row('Pagar cuentas').locator('[data-action=rt-toggle]').click();
-  assert.strictEqual(await p.locator('#routine-count').innerText(), '3 de 4 hechos hoy'); assert.strictEqual(await p.locator('.rt-bar span').evaluate((e) => e.style.getPropertyValue('--p')), '0.75');
+  // ---- un toque marca, otro desmarca; también desde «Falta hoy»
+  await hoy('Hacer resumen del libro').click(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true'); assert.strictEqual(await titulo(), '1 de 2 hoy'); assert.deepStrictEqual(await falta(), ['Revisar oportunidades']);
+  await hoy('Hacer resumen del libro').click(); assert.strictEqual(await titulo(), '0 de 2 hoy');
+  await p.locator('.falta-hoy button', { hasText: 'Hacer resumen' }).click(); assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'true');
+  await row('Planear la semana').locator('.larga').click(); await row('Pagar cuentas').locator('.larga').click();
+  assert.strictEqual(await titulo(), '1 de 2 hoy'); assert.strictEqual(await sub(), '2 de 2 esta semana');
   let data = await stored(); assert.deepStrictEqual(data.filter((r) => r.kind === 'period').map((r) => r.id).sort(), ['p:2026-10', 'p:2026-10-07', 'p:2026-W41']);
-  await p.reload(); await p.clock.resume?.(); assert.strictEqual(await p.locator('#page-title').innerText(), 'Rutina'); assert.strictEqual(await p.locator('.rt-item.done').count(), 3);
+  await p.reload(); await p.clock.resume?.(); assert.strictEqual(await titulo(), '1 de 2 hoy'); assert.strictEqual(await p.locator('.tecla[aria-checked=true]').count(), 3);
   ok('marcar con un toque (y desmarcar); se guarda y sigue tras recargar');
 
-  // ---- pestaña «Semana»: cumplimiento, días y celdas táctiles; el modo edición oculta el pulso
-  await p.click('#routine-view [data-view=week]');
-  assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), '2 de 2 cumplidos');
-  assert.deepStrictEqual(await p.locator('.rt-letters b').allInnerTexts(), ['L', 'M', 'X', 'J', 'V', 'S', 'D']);
-  assert.strictEqual(await p.locator('.rt-letters b.today').innerText(), 'X');
-  const wedOpp = p.locator('.rt-grid-row', { hasText: 'Revisar oportunidades' }).locator('[data-action=rt-cell][data-date="2026-10-07"]');
-  await wedOpp.click(); assert.strictEqual(await wedOpp.getAttribute('aria-checked'), 'true'); assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), '3 de 3 cumplidos');
-  await wedOpp.click(); assert.strictEqual(await wedOpp.getAttribute('aria-checked'), 'false'); assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), '2 de 2 cumplidos');
-  await p.click('#routine-view [data-view=today]');
-  await p.click('[data-action=rt-edit]'); assert.strictEqual(await p.locator('.rt-pulse').count(), 0); await p.click('[data-action=rt-edit]');
-  ok('pestaña «Semana»: días, celdas táctiles que actualizan el cumplimiento; en edición se oculta el pulso');
+  // ---- la semana: días y barras que actualizan el cumplimiento; al editar no se ve el tablero
+  assert.deepStrictEqual(await p.locator('.dias span').allInnerTexts(), ['lun', 'mar', 'mié', 'jue', 'vie', 'sáb', 'dom']); assert.strictEqual(await p.locator('.dias [data-hoy]').innerText(), 'mié');
+  const wedOpp = row('Revisar oportunidades').locator('[data-date="2026-10-07"]');
+  await wedOpp.click(); assert.strictEqual(await marcado(wedOpp), 'true'); assert.strictEqual(await sub(), '3 de 3 esta semana'); assert.strictEqual(await p.locator('.falta-hoy span').innerText(), 'Hoy está completo');
+  await wedOpp.click(); assert.strictEqual(await marcado(wedOpp), 'false'); assert.strictEqual(await sub(), '2 de 2 esta semana');
+  await p.click('[data-action=rt-edit]'); assert.strictEqual(await p.locator('.tablero').count(), 0); await p.click('[data-action=rt-edit]');
+  ok('la semana: días y barras que actualizan el cumplimiento; al editar se oculta');
 
   // ---- al día siguiente lo diario empieza de nuevo; lo semanal y mensual siguen hechos
   await p.clock.fastForward(24 * 3600 * 1000 + 40000); await p.waitForTimeout(200);
-  assert.strictEqual(await row('Hacer resumen del libro').evaluate((e) => e.classList.contains('done')), false); assert.strictEqual(await row('Ir al gimnasio').count(), 1); assert.strictEqual(await row('Revisar oportunidades').count(), 0);
-  assert.strictEqual(await row('Planear la semana').evaluate((e) => e.classList.contains('done')), true); assert.strictEqual(await p.locator('#routine-count').innerText(), '2 de 4 hechos hoy');
+  assert.strictEqual(await marcado(hoy('Hacer resumen del libro')), 'false'); assert.strictEqual(await hoy('Ir al gimnasio').count(), 1); assert.strictEqual(await hoy('Revisar oportunidades').count(), 0);
+  assert.strictEqual(await marcado(row('Planear la semana').locator('.larga')), 'true'); assert.strictEqual(await titulo(), '0 de 2 hoy');
   ok('jueves: lo diario se reinicia solo y cambian los que tocan; semana y mes siguen marcados');
-  await p.click('#routine-view [data-view=week]');
-  assert.strictEqual(await p.locator('#routine-view button.active').innerText(), 'Semana'); assert.strictEqual(await p.locator('#routine-week-label').innerText(), '5–11 oct');
-  assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), '2 de 3 cumplidos'); assert.strictEqual(await p.locator('.rt-letters b.today').innerText(), 'J');
-  await p.click('#routine-view [data-view=today]'); ok('la vista Semana refleja el día anterior a medias y vuelve a Hoy');
+  assert.strictEqual(await p.locator('#routine-week-label').innerText(), '5 al 11 de octubre'); assert.strictEqual(await sub(), '2 de 3 esta semana'); assert.strictEqual(await p.locator('.dias [data-hoy]').innerText(), 'jue');
+  ok('la semana refleja el día anterior a medias');
 
-  // ---- resumen semanal
-  await p.click('#routine-view [data-view=week]');
-  assert.strictEqual(await p.locator('#routine-week-label').innerText(), '5–11 oct'); assert.strictEqual(await p.locator('.rt-grid-row:not(.head)').count(), 3);
-  const cells = (text) => p.locator('.rt-grid-row', { hasText: text }).locator('i').evaluateAll((els) => els.map((e) => e.className.slice(2)));
+  // ---- detalle de la semana, corregir un día pasado y cambiar de semana
+  assert.strictEqual(await p.locator('.pauta .siete').count(), 3);
+  const cells = (text) => row(text).locator('i').evaluateAll((els) => els.map((e) => e.className.slice(2)));
   assert.deepStrictEqual(await cells('Hacer resumen del libro'), ['na', 'na', 'done', 'pending', 'future', 'future', 'future']); // se creó el miércoles
   assert.deepStrictEqual(await cells('Revisar oportunidades'), ['na', 'na', 'miss', 'na', 'future', 'na', 'na']);
   assert.deepStrictEqual(await cells('Ir al gimnasio'), ['na', 'na', 'na', 'pending', 'future', 'future', 'future']);
-  assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), '2 de 3 cumplidos'); assert.strictEqual(await p.locator('.rt-sum-list li.ok').count(), 2);
-  assert.strictEqual(await p.locator('.rt-review').count(), 0); assert(await p.locator('[data-action=rt-week-next]').isDisabled());
-  await p.click('[data-action=rt-week-prev]'); assert.strictEqual(await p.locator('#routine-week-label').innerText(), '28 sep – 4 oct'); assert.strictEqual(await p.locator('.rt-pulse-text').innerText(), 'Sin datos en esta semana');
-  await p.click('[data-action=rt-week-next]'); assert.strictEqual(await p.locator('#routine-week-label').innerText(), '5–11 oct');
-  ok('resumen semanal: cuadrícula por día, cumplimiento, semanales/mensuales y navegación entre semanas');
+  await wedOpp.click(); assert.strictEqual(await sub(), '3 de 3 esta semana'); await wedOpp.click(); assert.strictEqual(await sub(), '2 de 3 esta semana'); ok('un día que se olvidó se corrige tocando su barra');
+  assert.strictEqual(await p.locator('.larga[aria-checked=true]').count(), 2);
+  assert.strictEqual(await p.locator('.comentario').count(), 0); assert(await p.locator('[data-action=rt-week-next]').isDisabled());
+  await p.click('[data-action=rt-week-prev]'); assert(/^28 sept? al 4 oct$/.test(await p.locator('#routine-week-label').innerText())); assert.strictEqual(await sub(), 'Sin datos esa semana'); assert.strictEqual(await p.locator('.franja').count(), 0);
+  await p.click('[data-action=rt-week-next]'); assert.strictEqual(await p.locator('#routine-week-label').innerText(), '5 al 11 de octubre');
+  ok('barras por día, cumplimiento, semanales/mensuales y navegación entre semanas');
 
   // ---- comentario de la semana (lo escribe Claude con el programa de escritorio): se muestra como texto, nunca como HTML
-  await p.evaluate(() => { const l = JSON.parse(localStorage.getItem('prod.routine')); l.push({ id: 'r:2026-W41', kind: 'review', week: '2026-W41', text: 'Buen ritmo con los resúmenes.\nFaltó <b>revisar</b> oportunidades <img src=x onerror=window.__pwned=1>', by: 'Claude', at: 1 }); localStorage.setItem('prod.routine', JSON.stringify(l)); });
-  await p.reload(); await p.clock.resume?.(); await p.click('#routine-view [data-view=week]');
-  const rev = await p.locator('.rt-review-text').innerText(); assert(rev.includes('Buen ritmo con los resúmenes.\nFaltó <b>revisar</b>')); assert.strictEqual(await p.locator('.rt-review img, .rt-review b').count(), 0); assert.strictEqual(await p.evaluate(() => window.__pwned), undefined);
-  assert((await p.locator('.rt-review').innerText()).includes('— Claude')); ok('comentario semanal visible y seguro');
+  await p.evaluate(() => { const l = JSON.parse(localStorage.getItem('prod.routine')); l.push({ id: 'r:2026-W41', kind: 'review', week: '2026-W41', text: 'Buen ritmo con los resúmenes.\nFaltó <b>revisar</b> oportunidades <img src=x onerror=window.__pwned=1>', by: 'Claude', at: Date.now(), updatedAt: Date.now() }); localStorage.setItem('prod.routine', JSON.stringify(l)); });
+  await p.reload(); await p.clock.resume?.();
+  const rev = await p.locator('.comentario p').innerText(); assert(rev.includes('Buen ritmo con los resúmenes.\nFaltó <b>revisar</b>')); assert.strictEqual(await p.locator('.comentario img, .comentario b').count(), 0); assert.strictEqual(await p.evaluate(() => window.__pwned), undefined);
+  assert.strictEqual(await p.locator('.comentario small').innerText(), 'Claude'); ok('comentario semanal visible y seguro');
 
-  // ---- editar: renombrar, cambiar frecuencia, reordenar y eliminar
-  await p.click('#routine-view [data-view=today]'); await p.click('[data-action=rt-edit]');
-  assert.deepStrictEqual(await p.locator('.rt-group[data-freq=daily] .rt-text').evaluateAll((e) => e.map((x) => x.firstChild.textContent)), ['Hacer resumen del libro', 'Revisar oportunidades', 'Ir al gimnasio']);
-  const grab = row('Ir al gimnasio').locator('[data-action=rt-grab]');
-  await grab.scrollIntoViewIfNeeded();
-  const box = await grab.boundingBox();
-  const rowH = await row('Ir al gimnasio').evaluate((e) => e.offsetHeight || 52);
-  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await p.mouse.down();
-  await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - rowH * 2, { steps: 6 });
-  await p.mouse.up();
-  assert.deepStrictEqual(await p.locator('.rt-group[data-freq=daily] .rt-text').evaluateAll((e) => e.map((x) => x.firstChild.textContent)), ['Ir al gimnasio', 'Hacer resumen del libro', 'Revisar oportunidades']);
-  await row('Ir al gimnasio').locator('[data-action=rt-grab]').focus(); await p.keyboard.press('ArrowUp');
-  assert.deepStrictEqual(await p.locator('.rt-group[data-freq=daily] .rt-text').evaluateAll((e) => e.map((x) => x.firstChild.textContent)), ['Ir al gimnasio', 'Hacer resumen del libro', 'Revisar oportunidades']);
-  await row('Pagar cuentas').locator('[data-action=rt-item-edit]').click(); await p.fill('#rt-text', 'Pagar servicios'); await p.click('#rt-freq [data-freq=weekly]'); await p.click('[data-action=rt-save]');
-  assert.strictEqual(await p.locator('.rt-group[data-freq=weekly] .rt-item').count(), 2); assert.strictEqual(await p.locator('.rt-group[data-freq=monthly]').count(), 0);
-  await row('Planear la semana').locator('[data-action=rt-item-edit]').click(); await p.click('[data-action=rt-delete]'); await p.click('#confirm-ok');
-  assert.strictEqual(await row('Planear la semana').count(), 0); await p.click('[data-action=rt-edit]');
+  // ---- editar: reordenar, renombrar, cambiar frecuencia y eliminar
+  await p.click('[data-action=rt-edit]');
+  const orden = () => p.locator('.orden li[data-freq=daily] strong').allInnerTexts();
+  assert.deepStrictEqual(await orden(), ['Hacer resumen del libro', 'Revisar oportunidades', 'Ir al gimnasio']);
+  await reng('Ir al gimnasio').locator('[data-action=rt-up]').click(); assert.deepStrictEqual(await orden(), ['Hacer resumen del libro', 'Ir al gimnasio', 'Revisar oportunidades']);
+  await p.keyboard.press('Enter'); // el foco sigue en la flecha del mismo hábito
+  assert.deepStrictEqual(await orden(), ['Ir al gimnasio', 'Hacer resumen del libro', 'Revisar oportunidades']); assert(await reng('Ir al gimnasio').locator('[data-action=rt-up]').isDisabled());
+  await reng('Pagar cuentas').locator('.nombre').click(); await p.fill('#rt-text', 'Pagar servicios'); await p.click('#rt-freq [data-freq=weekly]'); await p.click('[data-action=rt-save]');
+  assert.strictEqual(await p.locator('.orden li[data-freq=weekly]').count(), 2); assert.strictEqual(await p.locator('.orden li[data-freq=monthly]').count(), 0);
+  await reng('Planear la semana').locator('.nombre').click(); await p.click('[data-action=rt-delete]'); assert.strictEqual(await reng('Planear la semana').count(), 0);
+  await p.click('#undo-btn'); assert.strictEqual(await reng('Planear la semana').count(), 1); ok('un hábito borrado se puede deshacer');
+  await reng('Planear la semana').locator('.nombre').click(); await p.click('[data-action=rt-delete]'); assert.strictEqual(await reng('Planear la semana').count(), 0);
+  await reng('Pagar servicios').locator('.nombre').click(); await p.fill('#rt-text', 'Pagar la luz'); await p.click('.nav-btn[data-tab=tasks]'); await p.click('.nav-btn[data-tab=routine]');
+  assert.strictEqual(await row('Pagar la luz').count(), 1); ok('cambiar de pestaña a mitad de edición no pierde lo escrito');
   data = await stored(); assert.strictEqual(data.filter((r) => r.kind === 'item').length, 4); assert(data.every((r) => r.updatedAt > 0));
   const tombs = await p.evaluate(() => JSON.parse(localStorage.getItem('prod.tomb')).filter((t) => t.col === 'routine'));
   assert.strictEqual(tombs.length, 1); assert(tombs[0].id.startsWith('i:') && !data.some((r) => r.id === tombs[0].id));
   ok('editar la rutina: orden, nombre, frecuencia y eliminar (el borrado queda listo para sincronizar)');
 
+  // ---- computador: lo que falta hoy, al lado
+  await p.setViewportSize({ width: 1366, height: 768 }); await p.waitForSelector('.rt-lado .falta-hoy', { state: 'visible', timeout: 3000 }); await p.locator('.rt-lado .falta-hoy button').first().click(); assert.strictEqual(await titulo(), '1 de 2 hoy');
+  await p.setViewportSize({ width: 390, height: 800 }); ok('en el computador, «Falta hoy» queda al lado y también marca');
+
   // ---- las otras pestañas siguen igual y no hay desbordes
-  await p.click('.nav-btn[data-tab=books]'); assert.strictEqual(await p.locator('.book-card').count(), 0); await p.click('.nav-btn[data-tab=tasks]'); assert.strictEqual(await p.locator('#page-title').innerText(), 'Pendientes');
-  await p.click('.nav-btn[data-tab=routine]'); await p.click('#routine-view [data-view=week]'); assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); ok('la rutina no aparece entre los resúmenes; sin scroll horizontal');
+  await p.click('.nav-btn[data-tab=books]'); assert.strictEqual(await p.locator('.book-card').count(), 0); await p.click('.nav-btn[data-tab=tasks]'); assert.strictEqual(await p.locator('#page-title').innerText(), 'Nada por hacer');
+  await p.click('.nav-btn[data-tab=routine]'); assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); ok('la rutina no aparece entre los resúmenes; sin scroll horizontal');
 
   console.log('errores:', errs); assert.deepStrictEqual(errs, []);
   await b.close();
