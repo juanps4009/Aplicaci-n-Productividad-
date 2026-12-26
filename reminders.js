@@ -75,8 +75,9 @@
     return res;
   }
 
-  const fmtTime = (min) => new Date(2000, 0, 1, 0, min).toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" });
-  const fmtStamp = (ms) => new Date(ms).toLocaleString("es", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+  const fmtTime = (min) => { const h = Math.floor(min / 60) % 24; return `${h % 12 || 12}:${String(min % 60).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; }; // 4:00 PM
+  const fmtHora = (hhmm) => fmtTime(minutesOf(hhmm));
+  const fmtStamp = (ms) => { const d = new Date(ms); return `${d.toLocaleDateString("es", { day: "numeric", month: "short" })}, ${fmtTime(d.getHours() * 60 + d.getMinutes())}`; };
 
   function describe(rem) {
     switch (rem.kind) {
@@ -92,7 +93,7 @@
     }
   }
 
-  const api = { occurrences, nextFires, dueFires, describe, fmtStamp, localMs, DAYS_ES, DAY };
+  const api = { occurrences, nextFires, dueFires, describe, fmtStamp, fmtHora, localMs, DAYS_ES, DAY };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Reminders = api;
 })(typeof self !== "undefined" ? self : this);

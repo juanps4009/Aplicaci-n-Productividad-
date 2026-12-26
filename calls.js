@@ -91,27 +91,13 @@ const claudeUnread = () => CallLogic.unread(claude.thread, claude.seen);
 
 function renderClaudeBadge() {
   const n = syncLinked() ? claudeUnread() : 0;
+  $("#claude-badge").textContent = n || "";
   $("#claude-badge").classList.toggle("hidden", !n);
-  $("#open-claude").setAttribute("aria-label", n ? `Claude: ${n} mensaje${n === 1 ? "" : "s"} nuevo${n === 1 ? "" : "s"}` : "Claude: mensajes y llamadas");
+  $("#open-claude").setAttribute("aria-label", n ? `Mensajes con Claude: ${n} ${n === 1 ? "nuevo" : "nuevos"}` : "Mensajes con Claude");
 }
 
-/* Tarjeta del Inicio (home.js la pone si existe): solo si hay algo que ver */
-function claudeHomeStrip() {
-  if (!syncLinked()) return "";
-  const n = claudeUnread(), open = CallLogic.openErrands(claude.thread).length;
-  if (!n && !open) return "";
-  const last = [...claude.thread].reverse().find((m) => m.sender === "claude");
-  return `<button class="card claude-strip" data-action="open-claude">
-    <span class="claude-dot" aria-hidden="true">C</span>
-    <span class="claude-strip-text"><b>${n ? `Claude te escribió${n > 1 ? ` (${n})` : ""}` : `${open} encargo${open === 1 ? "" : "s"} para Claude`}</b>
-    <small>${esc(n && last ? last.text.slice(0, 90) : "Claude los atiende en su próxima revisión.")}</small></span>
-  </button>`;
-}
-
-const claudeTime = (ms) => new Date(ms).toLocaleString("es", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
-const claudeClock = (ms) => new Date(ms).toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" });
+const claudeTime = (ms) => Reminders.fmtStamp(ms);
 const missedLabel = (m) => m.text.replace(/^Llamada perdida:?\s*/, "") || "Claude intentó llamarte";
-const MISSED_PHONE_SVG = `<svg class="msg-missed-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/><path d="M15 3l6 6M21 3l-6 6"/></svg>`;
 
 function renderClaude() {
   const linked = syncLinked();
@@ -138,12 +124,12 @@ function renderClaude() {
     pendBox.classList.toggle("hidden", !pending.length);
     pendBox.setAttribute("aria-label", `Esperan tu respuesta, ${pending.length}`);
     pendBox.innerHTML = pending.length
-      ? `<h3 class="claude-pending-head"><span>Esperan tu respuesta</span><span class="claude-pending-count">${pending.length}</span></h3>` +
+      ? `<h3>Esperan tu respuesta</h3>` +
         pending.map((p) => `
           <div class="claude-pending-item" data-id="${esc(p.id)}">
-            <span class="claude-pending-title">${esc(missedLabel(p))}</span>
-            <span class="claude-pending-meta">Llamada perdida · ${esc(claudeClock(p.at))}</span>
-            <button type="button" class="claude-pending-act" data-action="call-back" data-id="${esc(p.id)}">Devolver llamada</button>
+            <small>Llamada perdida, ${esc(claudeTime(p.at))}</small>
+            <p>${esc(missedLabel(p))}</p>
+            <button type="button" class="accion" data-action="call-back" data-id="${esc(p.id)}">Devolver llamada</button>
           </div>`).join("")
       : "";
   }
@@ -152,17 +138,14 @@ function renderClaude() {
     ? claude.thread.slice(-80).map((m) => {
       if (m.kind === "missed") {
         return `<li class="msg ${m.sender === "yo" ? "mine" : "theirs"} missed">
-          ${MISSED_PHONE_SVG}
-          <span class="msg-missed-text">${esc(missedLabel(m))} · ${esc(claudeClock(m.at))}</span>
-          <button type="button" class="msg-missed-act" data-action="call-back" data-id="${esc(m.id)}">Devolver llamada</button>
+          <small>Llamada perdida, ${esc(claudeTime(m.at))}</small>
+          <p>${esc(missedLabel(m))}</p>
+          <button type="button" class="accion" data-action="call-back" data-id="${esc(m.id)}">Devolver llamada</button>
         </li>`;
       }
       return `<li class="msg ${m.sender === "yo" ? "mine" : "theirs"} ${esc(m.kind)}">
-        <div class="msg-bubble"><p>${esc(m.text)}</p></div>
-        <div class="msg-meta">
-          ${m.kind === "encargo" ? `<span class="msg-tag ${m.done ? "is-done" : ""}">Encargo · ${m.done ? "atendido" : "pendiente"}</span>` : ""}
-          <span>${m.sender === "yo" ? "Tú" : "Claude"} · ${esc(claudeTime(m.at))}</span>
-        </div>
+        <small>${m.kind === "encargo" ? `Tu encargo, ${m.done ? "atendido" : "pendiente"}` : m.sender === "yo" ? "Tú" : "Claude"}, ${esc(claudeTime(m.at))}</small>
+        <p>${esc(m.text)}</p>
       </li>`;
     }).join("")
     : (!pending.length ? `<li class="claude-empty">Aquí verás lo que Claude te escribe y lo que le pides.</li>` : "");
@@ -176,7 +159,7 @@ function renderClaude() {
 async function openClaude() {
   claudeNative.tried = false; // cada vez que se abre la hoja se vuelve a intentar la llamada nativa
   renderClaude();
-  openSheet("#claude-sheet");
+  abrePantalla("#claude-sheet");
   const scroller = $("#claude-scroll");
   if (scroller) scroller.scrollTop = scroller.scrollHeight;
   $("#claude-thread").scrollTop = $("#claude-thread").scrollHeight; // ya visible: mostrar lo último
@@ -409,7 +392,6 @@ function growClaudeInput() {
 $("#open-claude").addEventListener("click", openClaude);
 $("#close-claude").addEventListener("click", closeClaude);
 $("#claude-sheet").addEventListener("click", (e) => {
-  if (e.target.id === "claude-sheet") { closeClaude(); return; }
   const back = e.target.closest("[data-action='call-back']");
   if (back) {
     if (back.dataset.id) claude.returned.add(back.dataset.id);

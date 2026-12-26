@@ -1,12 +1,13 @@
 "use strict";
 
 /* ---------- Almacenamiento ---------- */
-const APP_VERSION = "0.24.0-beta";
+const APP_VERSION = "0.25.0-beta";
 
 const KEYS = {
   tasks: "prod.tasks", books: "prod.books", filter: "prod.filter", tab: "prod.tab",
   settings: "prod.settings", collapsed: "prod.collapsed",
   remstate: "prod.remstate", sync: "prod.sync", tomb: "prod.tomb", routine: "prod.routine",
+  capDrafts: "prod.capdrafts", // solo en este dispositivo: capítulos a medio escribir
 };
 
 function load(key, fallback) {
@@ -71,24 +72,27 @@ const state = {
   routine: [],             // rutina: ítems, marcas por periodo y comentarios semanales (se llena con setRoutine)
   work: [],                // trabajo: oportunidades (viajan por el mismo canal que la rutina)
   workAll: false,          // en «Trabajo», mostrar también las descartadas
-  workView: "opps",        // en «Trabajo»: "opps" (oportunidades) o "income" (ingresos)
   incMonth: null,          // mes que se mira en Ingresos, "AAAA-MM" (null = el actual)
   routineOther: [],        // registros de ese canal que esta versión no entiende: se conservan y sincronizan sin tocarlos
-  routineView: "today",    // "today" o "week" (resumen semanal)
   bookFilter: "all",       // lista de resúmenes: "all", "reading" o "done"
-  chapterBook: null,       // libro cuyo capítulo se está resumiendo (hoja «Resumir capítulo»)
+  book: null,              // libro que se está mirando (null = el que lees)
+  shelf: false,            // en el celular, mostrar la lista de libros en vez del libro
+  cap: 0,                  // capítulo desde el que se lee (0 = los dos últimos)
+  capEdit: 0,              // en el computador, capítulo que se corrige dentro del texto
+  capDrafts: load(KEYS.capDrafts, {}) || {}, // lo escrito sin guardar de cada capítulo: "libro|capítulo" -> texto
+  chapterBook: null,       // libro cuyo capítulo se está escribiendo (hoja del celular)
   routineWeek: null,       // semana que se mira en el resumen (null = la actual)
   routineEdit: false,      // modo «editar rutina»
   filter: load(KEYS.filter, "all"),
   tab: load(KEYS.tab, "tasks"),
-  settings: { theme: "", estilo: "sobrio", priorityStyle: "dot", groupBy: "date", notifyHere: true, ...load(KEYS.settings, {}) },
+  settings: { theme: "", priorityStyle: "bold", groupBy: "date", notifyHere: true, ...load(KEYS.settings, {}) },
   remState: load(KEYS.remstate, {}),   // qué avisos ya sonaron EN ESTE dispositivo (no se sincroniza)
   sync: { code: "", space: "", lastSeq: 0, lastPushAt: 0, ...load(KEYS.sync, {}) },
   tombs: load(KEYS.tomb, []),          // borrados pendientes de propagar
   collapsed: { done: true, ...load(KEYS.collapsed, {}) },
   newPriority: "medium",
   editing: new Set(),      // ids de resúmenes en edición
-  openBook: null,          // id del resumen abierto a página completa
+  openBook: null,          // id del libro que se está editando
   drafts: new Map(),       // copias de trabajo de los resúmenes en edición
   remTask: null,           // tarea abierta en la hoja de recordatorios
   remDraft: null,          // recordatorio que se está creando
@@ -116,7 +120,6 @@ setRoutine(load(KEYS.routine, []));
 /* Migraciones de datos guardados por versiones anteriores */
 (function migrateStorage() {
   const st = state.settings;
-  if (st.estilo !== "vivo" && st.estilo !== "sobrio") st.estilo = "sobrio";
   if (!st.serverUrl && st.pushUrl) st.serverUrl = st.pushUrl; // antes la dirección era solo para avisos
   delete st.pushUrl;
   // La rutina viaja por el servidor como «resúmenes» con id "rt:…"; una versión anterior pudo guardarlos como libros
@@ -155,20 +158,20 @@ function esc(str) {
 }
 
 
-/* ---------- Tema (claro / oscuro con interruptor) y aspecto (Sobrio / Vivo) ---------- */
+/* ---------- Tema (claro / oscuro con interruptor) ---------- */
 const hostTheme = document.documentElement.dataset.theme || ""; // el visor de betas puede fijar uno
 function initTheme() { // la primera vez toma el tema del sistema y queda fijo
   if (state.settings.theme === "light" || state.settings.theme === "dark") return;
   state.settings.theme = hostTheme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   save(KEYS.settings, state.settings);
 }
+const PRIO_STYLES = ["bold", "signs", "dot", "border"]; // cómo se ve la prioridad (lo dibuja tablero.css con body[data-prioridad])
 function applyTheme() {
   const dark = state.settings.theme === "dark";
-  const vivo = state.settings.estilo === "vivo";
   document.documentElement.dataset.theme = state.settings.theme;
-  document.documentElement.dataset.estilo = vivo ? "vivo" : "sobrio";
+  document.body.dataset.prioridad = PRIO_STYLES.includes(state.settings.priorityStyle) ? state.settings.priorityStyle : "bold";
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = dark ? (vivo ? "#0b0d13" : "#0d0f14") : (vivo ? "#f7f5f0" : "#f3f4f6");
+  if (meta) meta.content = dark ? "#13161b" : "#ffffff";
 }
 
 /* ---------- Diálogo de confirmación propio (confirm() no funciona en todos los visores) ---------- */
@@ -186,47 +189,8 @@ function askConfirm(message, okLabel = "Eliminar") {
 }
 
 /* ---------- Navegación ---------- */
+const EJEMPLOS = { routine: "cada día leer", work: "cobré 50 mil a Ana" }; // lo que propone «Anotar» en cada sección
 const TITLES = { home: "Inicio", tasks: "Pendientes", routine: "Rutina", work: "Trabajo", books: "Resúmenes" };
-const HEADER_ICONS = {
-  edit: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>`,
-  plus: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-};
-
-function renderHeaderActions() {
-  const box = $("#header-tab-actions");
-  const editingRoutine = state.tab === "routine" && state.routineView === "today" && state.routineEdit;
-  document.body.classList.toggle("rt-editing", editingRoutine);
-  if (!box) return;
-  if (state.tab === "routine") {
-    box.innerHTML = editingRoutine
-      ? `<button type="button" class="header-text-btn" data-action="rt-edit">Listo</button>`
-      : `<button type="button" class="icon-btn" data-action="rt-edit" aria-label="Editar rutina">${HEADER_ICONS.edit}</button>`;
-  } else if (state.tab === "work") {
-    box.innerHTML = state.workView === "income"
-      ? `<button type="button" class="header-add-btn" data-action="inc-add" aria-label="Añadir ingreso">${HEADER_ICONS.plus}<span class="header-add-label">Añadir ingreso</span></button>`
-      : `<button type="button" class="header-add-btn" data-action="wk-add" aria-label="Añadir oportunidad">${HEADER_ICONS.plus}<span class="header-add-label">Añadir oportunidad</span></button>`;
-  } else if (state.tab === "books") {
-    box.innerHTML = `<button type="button" id="new-book" class="header-add-btn" data-action="bk-add" aria-label="Nuevo resumen">${HEADER_ICONS.plus}<span class="header-add-label">Nuevo resumen</span></button>`;
-  } else {
-    box.innerHTML = "";
-  }
-}
-
-$("#header-tab-actions")?.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-action]");
-  if (!btn) return;
-  switch (btn.dataset.action) {
-    case "rt-edit":
-      if (state.routineView === "week") { state.routineView = "today"; state.routineEdit = true; }
-      else state.routineEdit = !state.routineEdit;
-      renderRoutine();
-      break;
-    case "wk-add": openWorkSheet(null); break;
-    case "inc-add": openIncomeSheet(null); break;
-    case "bk-add": createNewBook(); break;
-  }
-});
-
 function showTab(tab) {
   if (!TITLES[tab]) tab = "tasks";
   state.tab = tab;
@@ -237,19 +201,21 @@ function showTab(tab) {
   $("#tab-routine").classList.toggle("hidden", tab !== "routine");
   $("#tab-books").classList.toggle("hidden", tab !== "books");
   $("#tab-work").classList.toggle("hidden", tab !== "work");
-  if (tab === "routine") renderRoutine();
-  if (tab === "work") renderWork();
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   const eb = $("#page-eyebrow");
   if (eb && tab !== "home") { eb.classList.add("hidden"); eb.textContent = ""; }
   $("#page-title").textContent = TITLES[tab];
+  $("#page-sub").textContent = "";
+  if (tab === "routine") renderRoutine(); else leaveRoutine();
+  if (tab === "work") renderWork(); else if (workDraft) closeWorkSheet();
+  if (tab === "books") entrarLibros(); else salirLibros();
+  if (tab === "tasks") renderTasks(); else renderFicha();
   if (typeof renderHome === "function") { if (tab === "home") renderHome(); else homeKeep.clear(); }
-  $("#open-filter")?.classList.add("hidden");
-  renderHeaderActions();
+  window.QuickCapture?.ejemplo(EJEMPLOS[tab]);
   window.scrollTo(0, 0);
 }
 
-$$(".nav-btn").forEach((b) => b.addEventListener("click", () => showTab(b.dataset.tab)));
+$$(".nav-btn").forEach((b) => b.addEventListener("click", () => { cierraPantallas(); showTab(b.dataset.tab); }));
 
 /* ---------- Pendientes ---------- */
 const PRIORITIES = [
@@ -282,7 +248,6 @@ function prioChipsHTML(selected, name) {
 }
 
 const NOTEBOOK_ICON = `<svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6z"/><path d="M6 3v18M10 8h5M10 12h5M10 16h3"/></svg>`;
-const MORE_ICON = `<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.75"/><circle cx="12" cy="12" r="1.75"/><circle cx="19" cy="12" r="1.75"/></svg>`;
 
 const metaSvg = (name, d) => `<svg class="meta-i" data-i="${name}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
 const META_ICON = {
@@ -290,38 +255,28 @@ const META_ICON = {
   bell: metaSvg("bell", "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"),
 };
 
-function taskHTML(t) {
-  if (state.editingTask === t.id) {
-    return `
-    <li class="task-item editing" data-id="${t.id}" data-prio="${t.priority}">
-      <div class="field rt-edit rt-line" contenteditable="true" role="textbox" data-edit="text" data-max="200" data-ph="Texto de la tarea" aria-label="Texto de la tarea" spellcheck="true"${alignAttr(t.align)}>${RT.toHTML(t.text, t.marks)}</div>
-      <div class="flex flex-wrap items-center gap-2">
-        <div class="prio-chips" role="radiogroup" data-edit="prio" data-value="${t.priority}">${prioChipsHTML(t.priority, "edit")}</div>
-        <input type="date" class="field due-field" data-edit="due" value="${esc(t.due)}" aria-label="Fecha límite">
-      </div>
-      <div class="flex gap-2">
-        <button data-action="cancel-task" class="btn-secondary flex-1">Cancelar</button>
-        <button data-action="save-task" class="btn-primary flex-1">Guardar</button>
-      </div>
-    </li>`;
-  }
+/* Dato de la fila: el día va al margen de la agenda, así que aquí solo queda lo vencido y la hora del aviso */
+function taskDato(t, conDia) {
   const overdue = t.due && !t.done && t.due < today();
-  const hasNotes = (t.doc || []).some((b) => b.text.trim());
   const next = t.done ? null : Reminders.nextFires(t, Date.now(), 60, 1, deviceId())[0];
-  const dueTxt = t.due ? (overdue ? `Vencida · ${dueLabel(t.due)}` : dueLabel(t.due)) : "";
-  const remTxt = next ? `${META_ICON.bell}${Reminders.fmtStamp(next.ms)}` : "";
-  const meta = [dueTxt, remTxt].filter(Boolean).join(" · ");
+  const stamp = next ? Reminders.fmtStamp(next.ms) : "", mismoDia = next && t.due === dateStr(new Date(next.ms));
+  const dia = !t.due ? "" : overdue ? `<b class="etiqueta">${dueLabel(t.due)}</b>` : conDia ? dueLabel(t.due) : "";
+  const aviso = stamp ? `<span class="aviso">${META_ICON.bell}${mismoDia ? stamp.split(", ").pop() : stamp}</span>` : "";
+  return dia || aviso ? `<span class="due-label ${overdue ? "overdue" : ""}">${dia}${aviso}</span>` : "";
+}
+
+function taskHTML(t) {
+  const hasNotes = (t.doc || []).some((b) => b.text.trim());
   const prioLabel = PRIORITIES.find((p) => p.key === t.priority)?.label ?? "";
   return `
     <li class="task-item ${t.done ? "done" : ""}" data-id="${t.id}" data-prio="${t.priority}">
       <input type="checkbox" ${t.done ? "checked" : ""} aria-label="Completada">
-      <div class="task-main">
+      <div class="task-main" data-action="menu-task" role="button" tabindex="0" aria-haspopup="dialog">
         <div class="task-text"${alignAttr(t.align)}>${RT.toHTML(t.text, t.marks)}</div>
-        ${meta ? `<div class="due-label ${overdue ? "overdue" : ""}">${meta}</div>` : ""}
+        ${taskDato(t, t.done || state.settings.groupBy === "priority")}
       </div>
-      <span class="dot" aria-label="Prioridad ${prioLabel}"></span>
       <button class="icon-btn task-notes-btn ${hasNotes ? "has-notes" : ""}" data-action="notes-task" aria-label="Notas de la tarea">${NOTEBOOK_ICON}</button>
-      <button class="icon-btn task-more-btn" data-action="menu-task" aria-label="Más opciones">${MORE_ICON}</button>
+      <span class="dot" role="img" aria-label="Prioridad ${prioLabel.toLowerCase()}"></span>
     </li>`;
 }
 
@@ -336,61 +291,56 @@ function buildGroups(active) {
   if (state.settings.groupBy === "priority") {
     return PRIORITIES.map((p) => ({ key: p.key, label: p.label, tasks: sortTasks(active.filter((t) => t.priority === p.key)) }));
   }
-  return [
-    { key: "overdue", label: "Vencidas", cls: "overdue", tasks: sortTasks(active.filter((t) => t.due && t.due < now)) },
-    { key: "today", label: "Hoy", tasks: sortTasks(active.filter((t) => t.due === now)) },
-    { key: "upcoming", label: "Próximas", tasks: sortTasks(active.filter((t) => t.due > now)) },
-    { key: "nodate", label: "Sin fecha", tasks: sortTasks(active.filter((t) => !t.due)) },
-  ];
+  // Agenda: un grupo por día. El número va al margen; lo que no tiene fecha queda al final
+  const dias = new Map();
+  sortTasks(active).forEach((t) => { const k = t.due || "nodate"; if (!dias.has(k)) dias.set(k, []); dias.get(k).push(t); });
+  return [...dias].map(([key, tasks]) => ({ key, tasks, dia: key, hoy: key === now }));
 }
 
-function groupHTML(g, forceOpen) {
-  const collapsed = !forceOpen && !!state.collapsed[g.key];
+function diaHTML(k) { // «23 hoy», «25 vie», «4 ene»
+  if (k === "nodate") return `<small>sin<br>fecha</small>`;
+  const d = new Date(k + "T00:00:00"), n = Math.round((d - new Date(today() + "T00:00:00")) / 86400000);
+  const pie = n === 0 ? "hoy" : n === 1 ? "mañana" : d.toLocaleDateString("es", n > 6 || n < -6 ? { month: "short" } : { weekday: "short" }).replace(".", "");
+  return `<b>${d.getDate()}</b><small>${pie}</small>`;
+}
+function groupHTML(g) {
+  const nombre = g.label || (g.dia === "nodate" ? "Sin fecha" : dueLabel(g.dia));
   return `
-    <section class="group ${collapsed ? "collapsed" : ""}" data-group="${g.key}">
-      <button class="group-head ${g.cls || ""}" data-action="toggle-group" aria-expanded="${!collapsed}">
-        <span>${g.label}</span><span class="count">${g.tasks.length}</span><span class="chevron">▾</span>
-      </button>
-      ${collapsed ? "" : `<ul class="group-list">${g.tasks.map(taskHTML).join("")}</ul>${g.extra || ""}`}
+    <section class="group jornada" data-group="${g.key}"${g.hoy ? " data-hoy" : ""} aria-label="${nombre}">
+      <div class="dia">${g.dia ? diaHTML(g.dia) : `<b class="nivel">${g.label}</b>`}</div>
+      <ul class="group-list">${g.tasks.map(taskHTML).join("")}</ul>
     </section>`;
+}
+const cuantas = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+/* Titular de Pendientes: cuánto falta y qué aprieta */
+function renderTaskTitle(active, done) {
+  if (state.tab !== "tasks") return;
+  const now = today(), v = active.filter((t) => t.due && t.due < now).length, h = active.filter((t) => t.due === now).length;
+  $("#page-title").textContent = active.length ? `${active.length} por hacer` : "Nada por hacer";
+  const sub = active.length ? [h ? `${h} hoy` : "", v ? cuantas(v, "vencida", "vencidas") : ""].filter(Boolean).join(", ") || "Nada para hoy" : done.length ? cuantas(done.length, "hecha", "hechas") : "";
+  $("#page-sub").textContent = sub;
 }
 
 function renderTasks() {
-  document.body.classList.toggle("style-border", state.settings.priorityStyle === "border");
-  $$("#filters button").forEach((b) => b.classList.toggle("active", b.dataset.filter === state.filter));
-  $$("#task-filter button").forEach((b) => {
-    const on = b.dataset.filter === state.filter;
-    b.classList.toggle("active", on);
-    b.setAttribute("aria-checked", String(on));
-  });
-  $("#filter-badge").classList.toggle("hidden", state.filter === "all");
-
-  const active = state.tasks.filter((t) => !t.done);
-  const done = state.tasks.filter((t) => t.done);
-  const groups = [];
-
-  if (state.filter !== "done") {
-    groups.push(...buildGroups(active).filter((g) => g.tasks.length));
-  }
-  if (state.filter !== "pending" && done.length) {
-    groups.push({
-      key: "done", label: "Completadas", cls: "", tasks: done,
-      extra: `<button class="clear-done" data-action="clear-done">Borrar completadas</button>`,
-    });
-  }
-
-  $("#task-groups").innerHTML = groups.map((g) => groupHTML(g, g.key === "done" && state.filter === "done")).join("");
-  const emptyEl = $("#task-empty");
-  emptyEl.classList.toggle("hidden", groups.length > 0);
-  if (!groups.length) {
-    emptyEl.innerHTML = state.filter === "done"
-      ? `<span>Todavía no hay tareas hechas.</span>`
-      : `<span>Nada pendiente.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="task-qc">Anotar algo</button>`;
-  }
-  $("#task-counter").textContent = "";
+  const active = state.tasks.filter((t) => !t.done), done = state.tasks.filter((t) => t.done);
+  const abiertas = done.length > 0 && (state.collapsed.done === false || !active.length);
+  renderTaskTitle(active, done);
+  $("#task-groups").innerHTML = buildGroups(active).filter((g) => g.tasks.length).map(groupHTML).join("") + (abiertas ? `
+    <section class="group hechas" data-group="done" aria-label="Hechas">
+      <button class="clear-done" data-action="clear-done">Borrar las hechas</button>
+      <ul class="group-list">${done.map(taskHTML).join("")}</ul>
+    </section>` : "");
+  const verHechas = $("#ver-hechas");
+  verHechas.classList.toggle("hidden", !done.length || !active.length);
+  verHechas.setAttribute("aria-expanded", String(abiertas));
+  verHechas.innerHTML = `<span class="count">${done.length}</span> ${done.length === 1 ? "hecha" : "hechas"}`;
+  $("#task-zone").classList.toggle("hidden", !active.length);
+  $$("#task-zone .seg button").forEach((b) => { const on = b.dataset.value === state.settings.groupBy; b.classList.toggle("active", on); b.setAttribute("aria-checked", String(on)); });
+  $("#task-empty").classList.toggle("hidden", active.length > 0);
   $("#new-priority").innerHTML = prioChipsHTML(state.newPriority, "new");
   renderAttention();
   renderWidget();
+  renderFicha();
   if (typeof renderHome === "function") { renderTaskProgress(); renderHome(); }
 }
 
@@ -445,8 +395,7 @@ if (WIDGET_MODE) {
   // la app principal (otra ventana) guardó cambios: traerlos al instante
   window.addEventListener("storage", (e) => {
     if (e.key === KEYS.settings) {
-      state.settings = { theme: "", estilo: "sobrio", priorityStyle: "dot", groupBy: "date", notifyHere: true, ...load(KEYS.settings, {}) };
-      if (state.settings.estilo !== "vivo" && state.settings.estilo !== "sobrio") state.settings.estilo = "sobrio";
+      state.settings = { theme: "", priorityStyle: "bold", groupBy: "date", notifyHere: true, ...load(KEYS.settings, {}) };
       applyTheme();
       renderTasks();
       return;
@@ -515,6 +464,11 @@ function closeSheet(id) { $(id).classList.add("hidden"); soltarCapa(id); }
 
 /* Capas superpuestas (hojas y páginas): cada una añade una entrada al historial para que
    Atrás de Android y Escape la cierren en vez de salir de la app, y al cerrar devuelven el foco. */
+/* Ajustes y Mensajes son pantallas: tapan la sección pero dejan el menú a mano, y solo hay una a la vez */
+const PANTALLAS = ["#settings", "#claude-sheet"];
+const cierraPantallas = (menos) => PANTALLAS.forEach((id) => { if (id !== menos && capas.includes(id)) cerrarCapa(id); });
+function abrePantalla(id) { cierraPantallas(id); if (!capas.includes(id)) openSheet(id); }
+
 const capas = [];              // ids abiertos con entrada en el historial, la última es la de arriba
 const focoCapa = new Map();    // id -> elemento que tenía el foco al abrir
 let ignorarPop = 0;            // popstate causados por nuestro propio history.back() al cerrar por la interfaz
@@ -525,7 +479,7 @@ function registrarCapa(id) {
   capas.push(id);
   focoCapa.set(id, document.activeElement);
   const el = $(id);
-  (el.getAttribute("role") === "dialog" ? el : el.querySelector('[role="dialog"]'))?.setAttribute("aria-modal", "true");
+  if (!PANTALLAS.includes(id)) (el.getAttribute("role") === "dialog" ? el : el.querySelector('[role="dialog"]'))?.setAttribute("aria-modal", "true");
   if (ignorarPop) capasPendientes.push(id); // el historial se está moviendo: se añade al terminar
   else history.pushState({ capa: id }, "");
 }
@@ -540,22 +494,11 @@ function soltarCapa(id) {
   if (!enPop && history.state && history.state.capa === id) { ignorarPop++; history.back(); }
 }
 /* La MISMA función de cierre que usa la interfaz para cada capa (guarda borradores, etc.) */
-function cerrarLibroActual() {
-  const id = state.openBook;
-  if (id && state.editing.has(id)) { // «Listo»: guardar y terminar la edición
-    const book = state.books.find((b) => b.id === id);
-    saveBookDraft(id);
-    endEdit(id);
-    if (book && book.isNew) { state.books = state.books.filter((b) => b.id !== id); state.openBook = null; }
-    renderBooks();
-  } else closeBook();
-}
 function cerrarCapa(id) {
   if (id === "#notes-page") closeNotes();
-  else if (id === "#book-page") cerrarLibroActual();
-  else if (id === "#routine-sheet") closeRoutineSheet();
+  else if (id === "#book-page") closeBook();
+  else if (id === "#book-shelf") { state.shelf = false; renderBookView(); }
   else if (id === "#work-sheet") closeWorkSheet();
-  else if (id === "#work-status") { closeSheet(id); workStatusId = null; }
   else if (id === "#chapter-sheet") closeChapterSheet();
   else if (id === "#claude-sheet") { if (typeof endClaudeCall === "function") endClaudeCall(""); closeSheet(id); } // Atrás durante una llamada: cuelga
   else closeSheet(id);
@@ -580,8 +523,6 @@ window.addEventListener("popstate", () => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape" || e.defaultPrevented) return;
-  const bmenu = $("#book-menu");
-  if (bmenu && !bmenu.classList.contains("hidden")) { e.preventDefault(); closeBookMenu(); return; }
   if (!capas.length) return;
   const menu = $("#slash-menu");
   if (menu && !menu.classList.contains("hidden")) return; // el menú «/» se cierra solo con Escape
@@ -590,42 +531,107 @@ document.addEventListener("keydown", (e) => {
   e.preventDefault();
   cerrarCapaSuperior();
 });
-["#filter-sheet", "#task-menu"].forEach((id) =>
-  $(id).addEventListener("click", (e) => { if (e.target === $(id)) closeSheet(id); }));
-
-$("#open-filter").addEventListener("click", () => openSheet("#filter-sheet"));
-$("#filters").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-filter]");
-  if (!btn) return;
-  state.filter = btn.dataset.filter;
-  save(KEYS.filter, state.filter);
-  closeSheet("#filter-sheet");
-  renderTasks();
+$("#task-menu").addEventListener("click", (e) => { if (e.target === $("#task-menu")) closeSheet("#task-menu"); });
+$("#task-empty").addEventListener("click", (e) => { // ejemplos: abren Anotar con el texto puesto
+  const b = e.target.closest("[data-ejemplo]");
+  if (b && window.QuickCapture) QuickCapture.open(b.textContent);
 });
-$("#task-filter")?.addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-filter]");
-  if (!btn) return;
-  state.filter = btn.dataset.filter;
-  save(KEYS.filter, state.filter);
+$("#ver-hechas").addEventListener("click", () => {
+  state.collapsed.done = state.collapsed.done === false;
+  save(KEYS.collapsed, state.collapsed);
   renderTasks();
-});
-$("#task-empty")?.addEventListener("click", (e) => {
-  if (!e.target.closest("[data-action='task-qc']")) return;
-  if (window.QuickCapture && !matchMedia("(min-width: 1024px)").matches) QuickCapture.open();
-  else $("#task-input")?.focus();
+  if (state.collapsed.done === false) $("#task-groups .hechas")?.scrollIntoView({ block: "end" });
 });
 
-$("#menu-edit").addEventListener("click", () => {
-  state.editingTask = state.menuTask;
-  closeSheet("#task-menu");
+/* ---------- Ficha de la tarea: todo se cambia aquí y se guarda solo ----------
+   En el celular es una hoja; en el computador va fija a la derecha de la lista. */
+const PC = matchMedia("(min-width: 1024px)");
+/* Guardar repinta la lista: si el ratón sigue abajo, se espera a que suelte para no perder ese toque */
+let pulsado = false;
+const alSoltarCola = [];
+window.addEventListener("pointerdown", () => { pulsado = true; }, true);
+["pointerup", "pointercancel"].forEach((t) => window.addEventListener(t, () => { pulsado = false; alSoltarCola.splice(0).forEach((fn) => setTimeout(fn, 0)); }, true));
+const alSoltar = (fn) => { if (pulsado) alSoltarCola.push(fn); else setTimeout(fn, 0); };
+const fichaTask = () => state.tasks.find((t) => t.id === state.menuTask);
+function openFicha(task) {
+  saveFichaText();
+  state.menuTask = task.id;
+  $("#ficha-text").blur();
+  renderFicha();
+  if (!PC.matches) openSheet("#task-menu");
+}
+function renderFicha() {
+  if (WIDGET_MODE) return;
+  const box = $("#task-menu"), fija = PC.matches && state.tab === "tasks";
+  if (fija && !fichaTask()) state.menuTask = sortTasks(state.tasks.filter((t) => !t.done))[0]?.id ?? null;
+  const t = fichaTask();
+  document.body.classList.toggle("con-ficha", !!(fija && t));
+  $$("#task-groups .task-item").forEach((li) => li.classList.toggle("elegida", fija && li.dataset.id === state.menuTask));
+  ponNotas(fija ? t : null);
+  if (!t) { if (capas.includes("#task-menu")) closeSheet("#task-menu"); else box.classList.add("hidden"); return; }
+  if (fija) box.classList.remove("hidden"); else if (!capas.includes("#task-menu")) box.classList.add("hidden");
+  const campo = $("#ficha-text");
+  if (document.activeElement !== campo) {
+    campo.innerHTML = RT.toHTML(t.text, t.marks);
+    if (t.align) campo.dataset.align = t.align; else delete campo.dataset.align;
+  }
+  $("#ficha-prio").innerHTML = prioChipsHTML(t.priority, "ficha");
+  const dias = [0, 1, 7, null], due = t.due || "", conocida = dias.some((n) => daysFromToday(n) === due);
+  $$("#menu-postpone [data-postpone]").forEach((b) => b.setAttribute("aria-pressed", String(daysFromToday(b.dataset.postpone === "" ? null : +b.dataset.postpone) === due)));
+  $("#ficha-dia").innerHTML = conocida ? "" : due < today() && !t.done ? `<b class="etiqueta">${dueLabel(due)}</b>` : `<b>${dueLabel(due)}</b>`;
+  if (document.activeElement !== $("#ficha-fecha")) $("#ficha-fecha").value = due;
+  const next = t.done ? null : Reminders.nextFires(t, Date.now(), 60, 1, deviceId())[0], n = (t.reminders || []).length;
+  $("#menu-remind").innerHTML = next ? `${META_ICON.bell}<span>${Reminders.fmtStamp(next.ms)}${n > 1 ? ` y ${n - 1} más` : ""}</span>` : n ? "Ver avisos" : "Poner un aviso";
+  const nota = (t.doc || []).map((b) => b.text.trim()).filter(Boolean).join(" · ");
+  $("#menu-notes").textContent = nota || "Escribir una nota";
+  $("#menu-notes").classList.toggle("con-nota", !!nota);
+}
+function saveFichaText() {
+  const id = state.editingTask, task = id && state.tasks.find((t) => t.id === id);
+  if (!id) return;
+  state.editingTask = null;
+  const campo = $("#ficha-text"), { text, marks } = RT.trim(RE.getLine(campo));
+  if (!task || !text) return renderTasks();
+  const antes = JSON.stringify([task.text, task.marks || [], task.align || ""]), align = RE.getAlign(campo);
+  if (antes === JSON.stringify([text, marks, align || ""])) return renderTasks();
+  task.text = text;
+  if (marks.length) task.marks = marks; else delete task.marks;
+  if (align) task.align = align; else delete task.align;
+  persistTasks();
+  runReminders();
+}
+$("#ficha-text").addEventListener("focus", () => { state.editingTask = state.menuTask; });
+$("#ficha-text").addEventListener("blur", () => alSoltar(() => { // la barra de formato quita el foco un instante
+  if (document.activeElement !== $("#ficha-text") && !document.activeElement?.closest?.(".format-bar")) saveFichaText();
+}));
+$("#ficha-text").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
+$("#ficha-prio").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-prio]"), task = fichaTask();
+  if (!b || !task || task.priority === b.dataset.prio) return;
+  const antes = task.priority;
+  task.priority = b.dataset.prio;
+  persistTasks();
+  showUndo(`Prioridad ${b.textContent.trim().toLowerCase()}`, () => { task.priority = antes; persistTasks(); });
+});
+$("#ficha-fecha").addEventListener("change", (e) => { const task = fichaTask(); if (task && e.target.value) moveTask(task, e.target.value); });
+$("#ficha-cerrar").addEventListener("click", () => closeSheet("#task-menu"));
+PC.addEventListener("change", () => {
+  if (capas.includes("#notes-page")) closeNotes();
+  if (!capas.includes("#task-menu")) $("#task-menu").classList.add("hidden");
   renderTasks();
 });
+/* Mensajes, Ajustes y la conexión: en el celular van en la cabecera; en el computador, al pie del menú */
+const ponUtiles = () => $(PC.matches ? ".bottom-nav" : ".app-header").append($("#utiles"));
+ponUtiles();
+PC.addEventListener("change", ponUtiles);
 $("#menu-notes").addEventListener("click", () => {
   const task = state.tasks.find((t) => t.id === state.menuTask);
   closeSheet("#task-menu");
   if (task) openNotes(task);
 });
+$("#menu-delete").addEventListener("mousedown", (e) => e.preventDefault()); // sin quitar el foco: si la barra de formato se cierra, el botón se mueve y se pierde el toque
 $("#menu-delete").addEventListener("click", () => {
+  saveNotes(); // si se deshace, vuelve también lo último que se escribió
   const before = state.tasks;
   state.tasks = state.tasks.filter((t) => t.id !== state.menuTask);
   closeSheet("#task-menu");
@@ -636,7 +642,7 @@ $("#menu-postpone").addEventListener("click", (e) => {
   const btn = e.target.closest("[data-postpone]");
   const task = btn && state.tasks.find((t) => t.id === state.menuTask);
   if (!task) return;
-  closeSheet("#task-menu");
+  if (!PC.matches) closeSheet("#task-menu");
   postponeTask(task, btn.dataset.postpone === "" ? null : +btn.dataset.postpone);
 });
 
@@ -647,9 +653,11 @@ function daysFromToday(n) {
   d.setDate(d.getDate() + n);
   return dateStr(d);
 }
-function postponeTask(task, days) {
+const postponeTask = (task, days) => moveTask(task, daysFromToday(days));
+function moveTask(task, due) {
   const prev = task.due || "";
-  task.due = daysFromToday(days);
+  if (prev === due) return;
+  task.due = due;
   persistTasks();
   runReminders();
   showUndo(task.due ? `Pasada a ${dueLabel(task.due).toLowerCase()}` : "Sin fecha", () => {
@@ -705,9 +713,7 @@ $("#task-groups").addEventListener("click", (e) => {
     const li = main && !e.target.closest("a, button, input, [contenteditable='true']") && main.closest("li[data-id]:not(.editing)");
     const task = li && state.tasks.find((t) => t.id === li.dataset.id);
     if (task) {
-      state.menuTask = task.id;
-      $("#task-menu-title").textContent = task.text;
-      openSheet("#task-menu");
+      openFicha(task);
     }
     return;
   }
@@ -715,13 +721,6 @@ $("#task-groups").addEventListener("click", (e) => {
   const task = li && state.tasks.find((t) => t.id === li.dataset.id);
 
   switch (btn.dataset.action) {
-    case "toggle-group": {
-      const key = btn.closest("[data-group]").dataset.group;
-      state.collapsed[key] = !state.collapsed[key];
-      save(KEYS.collapsed, state.collapsed);
-      renderTasks();
-      break;
-    }
     case "clear-done": {
       const n = state.tasks.filter((t) => t.done).length;
       askConfirm(`¿Borrar ${n} tarea${n === 1 ? "" : "s"} completada${n === 1 ? "" : "s"}?`, "Borrar").then((ok) => {
@@ -734,37 +733,18 @@ $("#task-groups").addEventListener("click", (e) => {
       break;
     }
     case "menu-task":
-      if (task) {
-        state.menuTask = task.id;
-        $("#task-menu-title").textContent = task.text;
-        openSheet("#task-menu");
-      }
+      if (task && !e.target.closest("a")) openFicha(task);
       break;
     case "notes-task":
       if (task) openNotes(task);
       break;
-    case "cancel-task":
-      state.editingTask = null;
-      renderTasks();
-      scheduleSync(500);
-      break;
-    case "save-task": {
-      if (!task) break;
-      const field = li.querySelector("[data-edit='text']");
-      const { text, marks } = RT.trim(RE.getLine(field));
-      if (!text) break;
-      if (RE.getAlign(field)) task.align = RE.getAlign(field); else delete task.align;
-      const due = li.querySelector("[data-edit='due']").value;
-      task.text = text;
-      if (marks.length) task.marks = marks; else delete task.marks;
-      task.due = due;
-      task.priority = li.querySelector("[data-edit='prio']").dataset.value;
-      state.editingTask = null;
-      persistTasks();
-      runReminders();
-      break;
-    }
   }
+});
+
+$("#task-groups").addEventListener("keydown", (e) => {
+  if ((e.key !== "Enter" && e.key !== " ") || !e.target.matches(".task-main")) return;
+  e.preventDefault();
+  e.target.click();
 });
 
 $("#task-groups").addEventListener("change", (e) => {
@@ -772,7 +752,6 @@ $("#task-groups").addEventListener("change", (e) => {
   const task = li && state.tasks.find((t) => t.id === li.dataset.id);
   if (!task || e.target.type !== "checkbox") return;
   task.done = e.target.checked;
-  if (task.done && state.settings.estilo === "vivo" && navigator.vibrate) navigator.vibrate(8);
   persistTasks();
 });
 
@@ -800,53 +779,45 @@ function renderSettings() {
   }
   const notifyOn = !!state.settings.notifyHere && !permDenied;
   $("#notify-switch").setAttribute("aria-checked", String(notifyOn));
-  const noteEl = $("#notify-note");
-  if (noteEl) {
-    if (permDenied || notifyBlockedNote) {
-      noteEl.textContent = "Bloqueado por el navegador. Actívalo en el candado de la barra de direcciones.";
-      noteEl.classList.remove("hidden");
-    } else if (!hasNotif) {
-      noteEl.textContent = "Este navegador no admite notificaciones.";
-      noteEl.classList.remove("hidden");
-    } else {
-      noteEl.textContent = "";
-      noteEl.classList.add("hidden");
-    }
-  }
+  const nota = permDenied || notifyBlockedNote ? "Bloqueado por el navegador. Actívalo en el candado de la barra de direcciones." : hasNotif ? "" : "Este navegador no admite notificaciones.";
+  $("#notify-note").textContent = nota;
+  $("#notify-note").classList.toggle("hidden", !nota);
 
   const push = $("#push-switch");
   push.setAttribute("aria-checked", String(!!state.settings.pushOn));
   push.disabled = pushStatus.kind === "busy" || (!notifyOn && !state.settings.pushOn);
-  $("#push-row")?.classList.toggle("is-dimmed", !notifyOn);
   const ps = $("#push-status");
-  ps.textContent = pushStatus.text || (state.settings.pushOn ? "Activo" : serverUrl()
+  ps.textContent = pushStatus.text || (state.settings.pushOn ? "" : serverUrl()
     ? "Apagado: los avisos solo suenan con la app abierta."
-    : "Necesita tu servidor (abajo). Sin él, los avisos suenan con la app abierta.");
+    : "Necesita un servidor. Sin él, los avisos suenan con la app abierta.");
   ps.classList.toggle("rem-error", pushStatus.kind === "error");
 
   if (document.activeElement !== $("#server-url")) $("#server-url").value = state.settings.serverUrl || "";
   const adv = $("#server-adv");
-  if (!APP.server) { adv.open = true; $("#sync-card").open = true; } // sin servidor de la app, esta es la única forma de conectarse
+  if (!APP.server) adv.open = true; // sin servidor de la app, esta es la única forma de conectarse
+  $("#server-adv b").textContent = state.settings.serverUrl ? "Cambiar" : "Usar uno propio";
   $("#server-connect").textContent = state.settings.serverUrl ? "Guardar dirección" : "Conectar";
   $("#server-reset").classList.toggle("hidden", !(state.settings.serverUrl && APP.server));
   const ss = $("#server-status");
-  ss.textContent = serverStatus.text || (state.settings.serverUrl ? "Usando tu servidor." : APP.server ? "Usando el servidor de la app." : "Sin servidor: todo funciona, pero solo en este dispositivo.");
+  ss.textContent = serverStatus.text || (state.settings.serverUrl ? "Usas tu servidor" : APP.server ? "Usas el servidor de la app" : "Sin servidor: todo funciona, pero solo en este dispositivo");
   ss.classList.toggle("rem-error", serverStatus.kind === "error");
   renderSyncBody();
   renderWidgetBlock();
   renderSyncIcon();
 }
 
-$("#open-settings").addEventListener("click", () => { codeShown = false; renderSettings(); openSheet("#settings"); });
-$("#open-sync").addEventListener("click", () => { // atajo desde la cabecera: abre Ajustes en la tarjeta de sincronización
-  codeShown = false;
-  renderSettings();
-  $("#sync-card").open = true;
-  openSheet("#settings");
-  $("#sync-card").scrollIntoView({ block: "start" });
+function abreAjustes() { codeShown = false; renderSettings(); abrePantalla("#settings"); }
+function abreDispositivos() { abreAjustes(); $("#sync-card").scrollIntoView({ block: "start" }); }
+$("#open-settings").addEventListener("click", abreAjustes);
+$("#open-sync").addEventListener("click", () => { // la línea de conexión: reintenta si falló; si no, lleva a «Tus dispositivos»
+  if (redActual() !== "error") return abreDispositivos();
+  syncInfo = { kind: "busy", text: "", at: 0 };
+  renderSyncIcon();
+  syncNow();
 });
 $("#close-settings").addEventListener("click", () => { codeShown = false; closeSheet("#settings"); });
-$("#settings").addEventListener("click", (e) => { if (e.target.id === "settings") { codeShown = false; closeSheet("#settings"); } });
+/* Interruptores con las dos opciones escritas: tocar la que ya está puesta no la cambia */
+const yaEsta = (e) => { const op = e.target.closest("[data-v]"); return !!op && op.dataset.v === e.currentTarget.getAttribute("aria-checked"); };
 
 $$(".seg[data-setting]").forEach((seg) => seg.addEventListener("click", (e) => {
   const b = e.target.closest("button[data-value]");
@@ -858,14 +829,16 @@ $$(".seg[data-setting]").forEach((seg) => seg.addEventListener("click", (e) => {
   renderTasks();
 }));
 
-$("#theme-switch").addEventListener("click", () => {
+$("#theme-switch").addEventListener("click", (e) => {
+  if (yaEsta(e)) return;
   state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
   save(KEYS.settings, state.settings);
   applyTheme();
   renderSettings();
 });
 
-$("#notify-switch").addEventListener("click", async () => {
+$("#notify-switch").addEventListener("click", async (e) => {
+  if (yaEsta(e)) return;
   if (state.settings.notifyHere) {
     state.settings.notifyHere = false;
     notifyBlockedNote = false;
@@ -959,9 +932,9 @@ function draftFormHTML(task, d) {
       <div class="plan-chips">${chips}</div>
       <div class="rem-fields">${fields}</div>
       ${d.error ? `<p class="rem-error" role="alert">${esc(d.error)}</p>` : ""}
-      <div class="flex gap-2">
-        <button data-action="rem-cancel" class="btn-secondary flex-1 py-3">Cancelar</button>
-        <button data-action="rem-save" class="btn-primary flex-1 py-3">Guardar</button>
+      <div class="rem-pie">
+        <button data-action="rem-save" class="lleno">Guardar</button>
+        <button data-action="rem-cancel" class="accion quieta">Cancelar</button>
       </div>
     </div>`;
 }
@@ -981,14 +954,14 @@ function renderReminderSheet() {
     const nx = Reminders.nextFires({ ...task, done: false, reminders: [rem] }, Date.now(), 60, 1, deviceId())[0];
     return `
       <div class="rem-row">
-        <div class="min-w-0"><b>${esc(Reminders.describe(rem))}</b><small>${nx ? `Próximo: ${Reminders.fmtStamp(nx.ms)}` : "Sin próximos avisos"}</small></div>
-        <button class="icon-btn danger" data-action="rem-del" data-id="${rem.id}" aria-label="Quitar recordatorio">✕</button>
+        <div class="min-w-0"><b>${esc(Reminders.describe(rem))}</b>${nx && rem.kind === "once" ? "" : `<small>${nx ? `Próximo: ${Reminders.fmtStamp(nx.ms)}` : "Sin próximos avisos"}</small>`}</div>
+        <button class="accion quieta" data-action="rem-del" data-id="${rem.id}" aria-label="Quitar recordatorio">Quitar</button>
       </div>`;
   }).join("");
   const d = state.remDraft;
   $("#rem-body").innerHTML =
     (rows || `<p class="muted text-sm">Esta tarea aún no tiene recordatorios.</p>`) +
-    (d ? draftFormHTML(task, d) : `<button class="btn-secondary mt-3 w-full py-3" data-action="rem-add">+ Añadir recordatorio</button>`) +
+    (d ? draftFormHTML(task, d) : `<button class="accion" data-action="rem-add">Añadir recordatorio</button>`) +
     permissionNote();
 }
 
@@ -1074,12 +1047,12 @@ function renderAttention() {
   box.classList.toggle("hidden", !items.length);
   box.innerHTML = items.map(({ task, last }) => `
     <div class="att-row" data-task="${task.id}">
-      <div class="min-w-0"><b>🔔 ${RT.toHTML(task.text, task.marks)}</b><small>Sonó ${Reminders.fmtStamp(last)}</small></div>
+      <p><b>${RT.toHTML(task.text, task.marks)}</b><small>${META_ICON.bell}Sonó ${Reminders.fmtStamp(last)}. ¿Te aviso otra vez?</small></p>
       <div class="att-actions">
-        <button data-action="att-snooze" data-min="10">10 min</button>
-        <button data-action="att-snooze" data-min="60">1 h</button>
-        <button data-action="att-tomorrow">Mañana</button>
-        <button data-action="att-ok">Listo</button>
+        <button class="accion" data-action="att-snooze" data-min="10">10 min</button>
+        <button class="accion" data-action="att-snooze" data-min="60">1 h</button>
+        <button class="accion" data-action="att-tomorrow">Mañana</button>
+        <button class="accion quieta" data-action="att-ok">Listo</button>
       </div>
     </div>`).join("");
 }
@@ -1275,13 +1248,13 @@ async function syncPush() {
       body: JSON.stringify({ device: deviceId(), subscription: sub.toJSON(), items }),
     });
     if (!res.ok) throw new Error(`El servidor respondió ${res.status}`);
-    setPushStatus("ok", `Activo · ${items.length} aviso${items.length === 1 ? "" : "s"} programado${items.length === 1 ? "" : "s"} · sincronizado ${new Date(now).toLocaleTimeString("es", { hour: "numeric", minute: "2-digit" })}`);
+    setPushStatus("ok", `Activo · ${items.length} aviso${items.length === 1 ? "" : "s"} programado${items.length === 1 ? "" : "s"} · sincronizado ${Reminders.fmtStamp(now).split(", ").pop()}`);
   } catch (err) {
     setPushStatus("error", (err && err.name === "TypeError") ? "Sin conexión con el servidor; se reintentará al abrir la app." : err.message);
   }
 }
 
-$("#push-switch").addEventListener("click", () => (state.settings.pushOn ? disablePush() : enablePush()));
+$("#push-switch").addEventListener("click", (e) => { if (!yaEsta(e)) (state.settings.pushOn ? disablePush : enablePush)(); });
 
 /* ---------- Servidor y sincronización entre dispositivos ---------- */
 let serverStatus = { kind: "idle", text: "" };
@@ -1342,47 +1315,41 @@ function renderSyncBody() {
   const box = $("#sync-body");
   const typed = $("#sync-code-in") ? $("#sync-code-in").value : "";
   if (!serverUrl()) {
-    box.innerHTML = `<p class="setting-note">No hay servidor configurado. Conecta uno en «Servidor propio (avanzado)», más abajo. Sin servidor, tus datos solo viven en este dispositivo.</p>`;
+    box.innerHTML = `<p class="nota">Sin un servidor, lo que anotas se queda solo en este dispositivo.</p>`;
+    $("#sync-fin").innerHTML = "";
     return;
   }
   if (!state.sync.space) {
     box.innerHTML = `
-      <div class="sync-unlinked">
-        <p class="setting-note">Usa el mismo código en tu celular y tu computador. Tus datos se cifran en tu dispositivo: nadie más puede leerlos.</p>
-        <button type="button" class="btn-secondary" data-action="sync-create">Crear código nuevo</button>
-        <input id="sync-code-in" class="field" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="Código de sincronización" value="${esc(typed)}">
-        <button type="button" class="btn-secondary" data-action="sync-join">Unirme con este código</button>
-        ${syncInfo.kind === "error" ? `<p class="setting-note rem-error" role="alert">${esc(syncInfo.text)}</p>` : ""}
-      </div>`;
+      <p class="nota">Lo que anotas se queda solo en este dispositivo. Con un código lo ves también en los demás. Va cifrado: nadie más puede leerlo.</p>
+      <button type="button" class="accion" data-action="sync-create">Crear un código</button>
+      <div class="par"><h4>Ya tengo un código</h4><div>
+        <input id="sync-code-in" class="campo" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" aria-label="Código de sincronización" value="${esc(typed)}">
+        <button type="button" class="accion" data-action="sync-join">Unirme con este código</button>
+        ${syncInfo.kind === "error" ? `<p class="nota rem-error" role="alert">${esc(syncInfo.text)}</p>` : ""}
+      </div></div>`;
+    $("#sync-fin").innerHTML = "";
     return;
   }
-  const status = syncInfo.kind === "busy" ? "Sincronizando…"
-    : syncInfo.kind === "ok" ? `Sincronizado ${agoText(syncInfo.at)} · ${state.tasks.length} tarea${state.tasks.length === 1 ? "" : "s"} · ${state.books.filter((b) => !b.isNew).length} resumen${state.books.length === 1 ? "" : "es"}`
-      : syncInfo.text || "Conectado";
+  const n = state.tasks.length, m = librosVivos().length;
+  const status = syncInfo.kind === "busy" ? "Sincronizando…" : syncInfo.kind === "ok" ? `Al día, ${agoText(syncInfo.at)}` : syncInfo.text || "Conectado";
   const formatted = Sync.formatCode(state.sync.code);
-  const masked = "••••-••••-••••-••••-••••";
   box.innerHTML = `
-    <div class="sync-row-item">
-      <span class="setting-label">Estado</span>
-      <span class="sync-state-val ${syncInfo.kind === "error" ? "rem-error" : ""}" role="status" aria-live="polite">${esc(status)}</span>
-    </div>
-    <div class="sync-row-item">
-      <div class="setting-text">
-        <span class="setting-label">Código</span>
-        <span class="code-box ${codeShown ? "" : "is-masked"}" aria-label="${codeShown ? `Código ${formatted}` : "Código oculto"}">${codeShown ? formatted : masked}</span>
-      </div>
-      <button type="button" class="link-accent" data-action="sync-show" aria-pressed="${codeShown}">${codeShown ? "Ocultar" : "Mostrar"}</button>
-    </div>
-    <div class="sync-btn-row">
-      <button type="button" class="btn-secondary" data-action="sync-copy">Copiar</button>
-      <button type="button" class="btn-secondary" data-action="sync-qr" aria-expanded="${qrOpen}">${qrOpen ? "Ocultar QR" : "Código QR"}</button>
-      <button type="button" class="btn-secondary sync-now-btn" data-action="sync-now" ${syncing ? "disabled" : ""}>${syncing ? "Sincronizando…" : "Sincronizar ahora"}</button>
-    </div>
-    ${qrOpen ? `<div class="qr-box">${qrSvg()}<p class="setting-note">Escanéalo con la cámara de tu otro dispositivo.</p></div>` : ""}
-    <div class="sync-links">
-      <button type="button" class="link-danger" data-action="sync-unlink">Desvincular este dispositivo</button>
-      <button type="button" class="link-muted" data-action="sync-erase">Borrar mis datos del servidor</button>
-    </div>`;
+    <div class="par"><h4>Estado</h4><div>
+      <span class="vale ${syncInfo.kind === "error" ? "rem-error" : ""}" role="status" aria-live="polite">${esc(status)}</span>
+      <p class="nota">${n} ${n === 1 ? "tarea" : "tareas"} y ${m} ${m === 1 ? "libro" : "libros"} aquí</p>
+      <button type="button" class="accion" data-action="sync-now" ${syncing ? "disabled" : ""}>${syncing ? "Sincronizando…" : "Sincronizar ahora"}</button>
+    </div></div>
+    <div class="par"><h4>Código</h4><div>
+      <span class="vale code-box ${codeShown ? "" : "is-masked"}">${codeShown ? formatted : "Oculto"}</span>
+      <div class="juntas"><button type="button" class="accion" data-action="sync-show" aria-pressed="${codeShown}">${codeShown ? "Ocultar" : "Mostrar"}</button>
+        <button type="button" class="accion" data-action="sync-copy">Copiar</button>
+        <button type="button" class="accion" data-action="sync-qr" aria-expanded="${qrOpen}">${qrOpen ? "Ocultar QR" : "Ver QR"}</button></div>
+      ${qrOpen ? `<div class="qr-box">${qrSvg()}<p class="nota">Escanéalo con la cámara de tu otro dispositivo.</p></div>` : ""}
+    </div></div>`;
+  $("#sync-fin").innerHTML = `
+    <button type="button" class="accion quieta" data-action="sync-unlink">Desvincular este dispositivo</button>
+    <button type="button" class="accion quieta" data-action="sync-erase">Borrar mis datos del servidor</button>`;
 }
 
 async function joinSpace(code) {
@@ -1396,7 +1363,7 @@ async function joinSpace(code) {
   await syncNow();
 }
 
-$("#sync-body").addEventListener("click", async (e) => {
+$("#sync-card").addEventListener("click", async (e) => {
   const btn = e.target.closest("[data-action]");
   if (!btn) return;
   switch (btn.dataset.action) {
@@ -1463,24 +1430,23 @@ function widgetLink() {
 function renderWidgetBlock() {
   const box = $("#widget-block");
   if (!isAndroid) {
-    box.innerHTML = `<p class="setting-note">El widget de pantalla de inicio es solo para Android. Abre esta app desde tu celular Android para conectarlo.</p>`;
+    box.innerHTML = `<p class="nota">Es solo para Android. Abre la app en tu celular para conectarlo.</p>`;
   } else if (!syncLinked()) {
-    box.innerHTML = `<p class="setting-note">El widget lee tus tareas desde tu código de sincronización. Primero crea tu código (arriba) y vuelve aquí.</p>`;
+    box.innerHTML = `<p class="nota">Lee tus tareas con el código de tus dispositivos. Primero crea tu código, más arriba.</p>`;
   } else {
     box.innerHTML = `
-      <p class="setting-note">Muestra tus tareas pendientes con su prioridad en la pantalla de inicio. Al tocar una, se abre aquí.</p>
-      <a class="btn-secondary" id="widget-connect" href="${esc(widgetLink())}">Conectar el widget</a>
-      <ol class="steps">
+      <div class="par"><h4>Conexión</h4><div><a class="accion" id="widget-connect" href="${esc(widgetLink())}">Conectar el widget</a>
+      <details><summary class="nota">Cómo se instala</summary><ol class="steps">
         <li>Toca «Conectar el widget». Si aún no lo tienes, se descarga solo.</li>
         <li>Al terminar, toca <b>Abrir</b> y luego <b>Instalar</b> (si Android lo pide, permite instalar desde este navegador).</li>
         <li>Vuelve aquí y toca «Conectar el widget» otra vez. Después, mantén pulsada la pantalla de inicio → Widgets → Pendientes.</li>
-      </ol>
-      <a id="widget-update" href="${esc(APP.widgetDownload || "#")}" download="pendientes-widget.apk">Descargar la última versión del widget</a>
-      <ol class="steps">
+      </ol></details></div></div>
+      <div class="par"><h4>Versión</h4><div><a class="accion" id="widget-update" href="${esc(APP.widgetDownload || "#")}" download="pendientes-widget.apk">Descargar la última</a>
+      <details><summary class="nota">Cómo se actualiza</summary><ol class="steps">
         <li>Ábrelo cuando termine y toca <b>Instalar</b> (se instala encima, sin borrar nada).</li>
         <li>Quita de la pantalla de inicio el widget que ya tenías (mantenlo pulsado → Quitar) y añádelo otra vez desde Widgets → Pendientes. Así Android toma los tamaños nuevos.</li>
         <li>Mantenlo pulsado y arrastra los bordes para achicarlo (2x2) o agrandarlo.</li>
-      </ol>`;
+      </ol></details></div></div>`;
   }
 }
 
@@ -1498,19 +1464,21 @@ function scheduleSync(delay = 800) {
   syncTimer = setTimeout(syncNow, delay);
 }
 
-/* Icono de nube de la cabecera: muestra si está sincronizando, al día o con error (sin abrir Ajustes) */
+/* Conexión en un renglón: en el celular solo se ve si hay algo que decir; en el computador, siempre al pie del menú.
+   «Sincronizando» espera casi un segundo para no parpadear con cada cambio, y un error se queda hasta que se arregle. */
+const RED = {
+  aldia: ["Al día"], sincronizando: ["Sincronizando"], sininternet: ["Sin internet. Lo que anotes se envía después"],
+  error: ["No se pudo sincronizar", "Reintentar"], sinconectar: ["Este dispositivo no está conectado", "Conectar"],
+};
+let syncDesde = 0;
+const redActual = () => (!syncLinked() ? "sinconectar" : !navigator.onLine ? "sininternet" : syncInfo.kind === "error" ? "error"
+  : syncInfo.kind === "busy" || (syncing && Date.now() - syncDesde >= 900) ? "sincronizando" : "aldia");
 function renderSyncIcon() {
-  const btn = $("#open-sync");
-  const linked = syncLinked();
-  const error = linked && syncInfo.kind === "error";
-  btn.classList.toggle("is-syncing", linked && syncing);
-  btn.classList.toggle("is-error", error && !syncing);
-  btn.classList.toggle("is-quiet", linked && !syncing && !error); // al día: no hace falta a la vista
-  $("#sync-badge").classList.toggle("hidden", !linked);
-  const label = !linked ? "Sincronizar mis dispositivos" : syncing ? "Sincronizando…" : error ? `Sin sincronizar: ${syncInfo.text}` : "Sincronizado";
-  btn.setAttribute("aria-label", label);
-  btn.title = label;
+  const btn = $("#open-sync"), red = redActual(), [texto, accion] = RED[red];
+  if (btn.dataset.red !== red) { btn.dataset.red = red; btn.innerHTML = `<span>${texto}</span>${accion ? ` <b>${accion}</b>` : ""}`; }
+  btn.title = red === "error" ? syncInfo.text : "";
 }
+["online", "offline"].forEach((ev) => window.addEventListener(ev, renderSyncIcon));
 
 /* Registros abiertos en un editor (notas de una tarea, resúmenes en edición) con su sello, para saber si cambiaron al sincronizar */
 function openStamps() {
@@ -1526,7 +1494,7 @@ function refreshOpenEditors(before) {
   if (state.notesTask) {
     const task = state.tasks.find((x) => x.id === state.notesTask);
     if (!task) closeNotes(); // lo borraron en otro dispositivo
-    else if (task.updatedAt !== before["t:" + task.id]) { clearTimeout(notesTimer); fillNotes(task); }
+    else if (task.updatedAt !== before["t:" + task.id] && !notasTocadas) { clearTimeout(notesTimer); fillNotes(task); }
   }
   [...state.editing].forEach((id) => {
     const book = state.books.find((x) => x.id === id);
@@ -1551,6 +1519,8 @@ async function syncNow() {
   if (!syncLinked()) return;
   if (syncing) return scheduleSync(1500);
   syncing = true;
+  syncDesde = Date.now();
+  setTimeout(renderSyncIcon, 950);
   renderSyncIcon();
   const t0 = Date.now();
   const server = serverUrl();
@@ -1608,13 +1578,13 @@ async function syncNow() {
     save(KEYS.tomb, state.tombs);
     syncInfo = { kind: "ok", text: "", at: Date.now() };
     syncFails = 0;
-    if (routineChanged && state.tab === "routine" && $("#routine-sheet").classList.contains("hidden")) renderRoutine();
+    if (routineChanged && state.tab === "routine" && !routineDraft) renderRoutine();
     if (routineChanged && state.tab === "work" && !workDraft) renderWork();
     if (changed) {
       if (pendingFocus && focusTask(pendingFocus)) pendingFocus = null;
       runReminders();
       if (state.editingTask === null) renderTasks();
-      if (state.editing.size) renderBookList(); else renderBooks();
+      if (state.editing.size) renderBookView(); else renderBooks();
       refreshOpenEditors(open);
       schedulePushSync();
     }
@@ -1646,11 +1616,8 @@ function focusTask(id) {
   if (state.openBook) closeBook();
   if (state.notesTask) closeNotes();
   showTab("tasks");
-  if (state.filter !== "all") { state.filter = "all"; save(KEYS.filter, state.filter); }
-  // abrir la sección plegada que contiene la tarea
-  const group = task.done ? "done" : buildGroups(state.tasks.filter((t) => !t.done)).find((g) => g.tasks.includes(task));
-  const key = task.done ? "done" : group && group.key;
-  if (key && state.collapsed[key]) { state.collapsed[key] = false; save(KEYS.collapsed, state.collapsed); }
+  // si ya está hecha, abrir la lista de hechas
+  if (task.done && state.collapsed.done !== false) { state.collapsed.done = false; save(KEYS.collapsed, state.collapsed); }
   renderTasks();
   const el = document.querySelector(`li[data-id="${CSS.escape(id)}"]`);
   if (el) {
@@ -1682,8 +1649,7 @@ function handleLinkHash() {
     if (!ok) return;
     if (serverUrl() !== server) { state.settings.serverUrl = server; save(KEYS.settings, state.settings); } // solo si es otro servidor
     renderSettings();
-    $("#sync-card").open = true;
-    openSheet("#settings");
+    abreDispositivos();
     await joinSpace(code);
   });
 }
@@ -1947,22 +1913,40 @@ function mountEditor(root, blocks, onChange = () => {}, opts = {}) {
 
 /* ---------- Página de notas de una tarea (editor con comandos "/") ---------- */
 let notesTimer = null;
+let notasTocadas = false;     // hay algo escrito sin guardar
 
 function saveNotes() {
-  const task = state.tasks.find((t) => t.id === state.notesTask);
+  const task = notasTocadas && state.tasks.find((t) => t.id === state.notesTask); // mirar una nota no cuenta como cambiarla
   if (!task) return;
+  const tenia = conNotas(task);
+  notasTocadas = false;
   task.doc = trimDoc(readDoc($("#notes-editor")));
   commitTasks();
+  if (conNotas(task) !== tenia) alSoltar(renderTasks); // la libreta de la lista
+}
+const conNotas = (t) => (t.doc || []).some((b) => b.text.trim());
+
+/* En el celular las notas tienen su página; en el computador van dentro de la ficha. El editor es el mismo: cambia de sitio */
+function ponNotas(task) {
+  const editor = $("#notes-editor"), casa = task ? $("#ficha-notas") : $("#notes-page .page-body");
+  $("#ficha-notas").classList.toggle("hidden", !task);
+  $("#par-notas").classList.toggle("hidden", !!task);
+  if (editor.parentElement === casa && (!task || state.notesTask === task.id)) return;
+  clearTimeout(notesTimer);
+  saveNotes();
+  closeSlash();
+  casa.append(editor);
+  state.notesTask = task ? task.id : null;
+  if (task) fillNotes(task);
 }
 
 /* Dibuja la página de notas con los datos de la tarea (también cuando llega una versión más nueva de otro dispositivo) */
 function fillNotes(task) {
+  notasTocadas = false;
   $("#notes-title").innerHTML = RT.toHTML(task.text, task.marks);
-  const label = PRIORITIES.find((p) => p.key === task.priority)?.label ?? "";
-  $("#notes-meta").innerHTML = `
-    <span class="chip"><span class="dot" style="--prio:var(--${task.priority})"></span>Prioridad ${label.toLowerCase()}</span>
-    ${task.due ? `<span class="chip">📅 ${dueLabel(task.due)}</span>` : ""}`;
+  $("#notes-meta").textContent = task.due ? dueLabel(task.due) : "";
   mountEditor($("#notes-editor"), task.doc || [], () => {
+    notasTocadas = true;
     touchTyping(task.id);
     clearTimeout(notesTimer);
     notesTimer = setTimeout(saveNotes, 250);
@@ -1970,6 +1954,13 @@ function fillNotes(task) {
 }
 
 function openNotes(task) {
+  if (PC.matches && state.tab === "tasks") {
+    openFicha(task);
+    const ultimo = $("#notes-editor").lastElementChild;
+    $("#notes-editor").focus({ preventScroll: true });
+    setCaret(ultimo, ultimo.textContent.length);
+    return;
+  }
   state.notesTask = task.id;
   fillNotes(task);
   const editor = $("#notes-editor");
@@ -1991,7 +1982,7 @@ function closeNotes() {
   renderTasks();
   scheduleSync(500);
 }
-$("#notes-back").addEventListener("click", closeNotes);
+["#notes-back", "#notes-listo"].forEach((id) => $(id).addEventListener("click", closeNotes));
 
 /* ---------- Resúmenes de libros ---------- */
 const SECTIONS = [
@@ -2003,234 +1994,268 @@ const SECTIONS = [
 
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
-function freeViewHTML(b) {
-  const doc = (b.doc || []).filter((x) => x.text.trim());
-  if (!doc.length) return `<p class="book-notes-empty"><span>Aún no has escrito notas.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="edit">Editar resumen</button></p>`;
+/* ---------- Resúmenes: en qué voy y qué me dejó ----------
+   Se lee en la propia pestaña, con los capítulos corridos como un texto. «Editar libro» abre la página con todos los campos.
+   Los capítulos viven dentro de las notas del resumen (Reading.chapters los reconoce); el formato guardado no cambia. */
+const PREGUNTA_CAP = "¿Qué te dejó este capítulo? Una o dos frases bastan.";
+const librosVivos = () => state.books.filter((b) => !b.isNew);
+function libroActual() {
+  const l = librosVivos();
+  return l.find((b) => b.id === state.book) || Reading.current(l) || l[0] || null;
+}
+const libroNotas = (b) => (b.template === "free" ? b.doc || [] : b.notes ? linesToBlocks(b.notes, b.notesMarks, b.notesAligns) : []);
+function libroPatch(b, bloques) {
+  if (b.template === "free") return { doc: bloques };
+  const m = blocksToText(bloques);
+  return { notes: m.text, notesMarks: m.marks.length ? m.marks : null, notesAligns: m.aligns.length ? m.aligns : null };
+}
+const conFormato = (x, from, to, str) => ({ ...x, ...RT.replace({ text: x.text, marks: x.marks }, from, to, str) });
+const libroTitulo = (b) => RT.toHTML(b.title, b.titleMarks) || "Sin título";
+const renglon = (x, desde = 0) => { const m = RT.slice({ text: x.text, marks: x.marks }, desde, x.text.length); return m.text.trim() ? `<span class="ln"${alignAttr(x.align)}>${RT.toHTML(m.text, m.marks)}</span>` : ""; };
+
+/* Aplica un cambio al libro (y al borrador si se está editando). Con mensaje, se puede deshacer. */
+function applyReading(book, patch, mensaje) {
+  if (!book || !patch) return;
+  const antes = Object.fromEntries(Object.keys(patch).map((k) => [k, clone(book[k] ?? null)]));
+  [book, state.drafts.get(book.id)].filter(Boolean).forEach((x) => Object.entries(patch).forEach(([k, v]) => { if (v === null || (k === "doneAt" && !v)) delete x[k]; else x[k] = v; }));
+  commitBooks();
+  renderBooks();
+  if (mensaje) showUndo(mensaje, () => applyReading(state.books.find((b) => b.id === book.id), antes));
+}
+
+/* La tira: un trazo por capítulo. La barra mide lo escrito; el hueco es leído sin resumen; la raya, donde vas. */
+function tiraTrazos(b, sel) {
+  const r = Reading.info(b), { list } = Reading.chapters(libroNotas(b));
+  if (r.status === "done" && !list.length) return '<i class="entero"></i>';
+  const largo = new Map(list.map((c) => [c.n, c.text.length])), tope = Math.max(1, ...largo.values());
+  return Array.from({ length: r.chapters }, (_, i) => i + 1).map((n) => {
+    const k = r.status === "reading" && n === r.chapter ? "ahora" : largo.get(n) ? "con" : r.status === "done" || (r.status === "reading" && n < r.chapter) ? "sin" : "luego";
+    return `<i class="${k}${n === sel ? " sel" : ""}"${k === "con" ? ` style="--h:${(0.35 + 0.65 * largo.get(n) / tope).toFixed(2)}"` : ""}></i>`;
+  }).join("");
+}
+const tieneTira = (b) => { const r = Reading.info(b); return r.chapters > 0 && (r.status !== "" || Reading.chapters(libroNotas(b)).list.length > 0); };
+function recorridoHTML(b) {
+  const r = Reading.info(b), n = capDesde(b), hay = Reading.chapters(libroNotas(b)).list.length > 0;
+  if (!hay && (r.status !== "reading" || b.template === "free")) return ""; // nada que recorrer
+  return tieneTira(b) ? `<div class="recorrido"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${n <= 1 ? " disabled" : ""}>${RT_ICONS.prev}</button><div class="tira" data-tira role="slider" tabindex="0" aria-label="Leer desde el capítulo" aria-valuemin="1" aria-valuemax="${r.chapters}" aria-valuenow="${n}">${tiraTrazos(b, n)}</div><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${n >= r.chapters ? " disabled" : ""}>${RT_ICONS.next}</button></div>` : "";
+}
+/* Desde qué capítulo se lee: el que elegiste; si no, los dos últimos resumidos (o todo, si ya lo terminaste) */
+function capDesde(b) {
+  if (state.cap) return state.cap;
+  const { list } = Reading.chapters(libroNotas(b)), lee = Reading.info(b).status === "reading";
+  return list.length ? list[lee ? Math.max(0, list.length - 2) : 0].n : 1;
+}
+
+const capClave = (b, n) => `${b.id}|${n}`;
+function capEditorHTML(b, n) { // cerrar no borra lo escrito: queda como borrador del capítulo
+  const r = Reading.info(b), voy = r.status === "reading" && n === r.chapter, v = state.capDrafts[capClave(b, n)];
+  const texto = v ?? (Reading.chapters(libroNotas(b)).list.find((c) => c.n === n)?.text || "");
+  return `<textarea data-cap-texto="${n}" rows="3" maxlength="2000" placeholder="${PREGUNTA_CAP}" aria-label="Resumen del capítulo ${n}">${esc(texto)}</textarea>
+    <button type="button" class="lleno" data-action="cap-save" data-n="${n}">${!voy ? "Guardar" : r.chapters && n >= r.chapters ? "Guardar y terminar el libro" : `Guardar y pasar al ${n + 1}`}</button>`;
+}
+function guardaCapitulo(b, n, texto) {
+  const r = Reading.info(b), voy = r.status === "reading" && n === r.chapter, notas = libroNotas(b), antes = Reading.chapters(notas).list.find((c) => c.n === n)?.text || "", t = texto.trim();
+  delete state.capDrafts[capClave(b, n)];
+  save(KEYS.capDrafts, state.capDrafts);
+  state.capEdit = 0;
+  if (voy) state.cap = 0;
+  if (t === antes && !voy) return renderBooks();
+  applyReading(b, { ...(t === antes ? {} : libroPatch(b, Reading.setChapter(notas, n, t, uid, conFormato))), ...(voy ? Reading.addChapterNote(b, "", Date.now()) : {}) },
+    t ? `Capítulo ${n} guardado` : voy ? `Capítulo ${n} leído` : `Resumen del capítulo ${n} borrado`);
+}
+
+const parteHTML = (cls, titulo, lineas) => { const t = lineas.map((x) => renglon(x)).join(""); return t ? `<section class="parte ${cls}"><h2>${titulo}</h2><p>${t}</p></section>` : ""; };
+const seccionLineas = (b, k) => (b[k] ? linesToBlocks(b[k], b[k + "Marks"], b[k + "Aligns"]) : []);
+
+function capitulosHTML(b, notas, caps, pc) {
+  const r = Reading.info(b), lee = r.status === "reading", porN = new Map(caps.map((c) => [c.n, c])), desde = capDesde(b), ultimo = caps.length ? caps[caps.length - 1].n : 0;
+  const hasta = Math.max(lee ? r.chapter - 1 : 0, ultimo), out = [];
+  if (caps.length > 1 && desde > caps[0].n) out.push(`<button type="button" class="accion" data-action="cap-ir" data-n="${caps[0].n}">Leer desde el capítulo ${caps[0].n}</button>`);
+  const cap = (n, dentro, cls = "") => out.push(`<section class="cap ${cls}" data-cap="${n}"><b>${n}</b>${dentro}</section>`);
+  const leido = (n) => (lee && n < r.chapter) || r.status === "done";
+  if (caps.length || state.cap) for (let n = desde; n <= hasta; n++) {
+    const c = porN.get(n);
+    if (lee && n === r.chapter && pc) continue; // su cuadro va al final
+    if (pc && state.capEdit === n) cap(n, `<div class="escribir-cap">${capEditorHTML(b, n)}</div>`);
+    else if (c && c.text) cap(n, `<button type="button" class="cap-texto" data-action="cap-edit" data-n="${n}" aria-label="${esc(`Capítulo ${n}: ${c.text}. Editar`)}">${c.lines.map((l) => renglon(notas[l.i], l.skip)).join("")}</button>`);
+    else if (leido(n)) {
+      let fin = n;
+      while (fin < hasta && !porN.get(fin + 1) && leido(fin + 1) && state.capEdit !== fin + 1) fin++;
+      if (fin - n >= 2 && n !== state.cap) { cap(n, `<p>Sin resumen hasta el ${fin}</p>`, "falta"); n = fin; } // un tramo largo sin resumen va en una línea
+      else cap(n, `<p>Sin resumen <button type="button" class="accion" data-action="cap-edit" data-n="${n}">Escribirlo</button></p>`, "falta");
+    }
+  }
+  if (state.cap > hasta && !(lee && state.cap === r.chapter)) cap(state.cap, `<p>${r.status === "done" ? "Sin resumen" : "Aún no llegas a este capítulo"}</p>`, "falta");
+  if (lee && pc) cap(r.chapter, `<div class="escribir-cap">${capEditorHTML(b, r.chapter)}<button type="button" class="accion quieta" data-action="cap-leido">Ya lo leí, sin resumen</button></div>`, "nuevo");
+  return out.length ? `<div class="texto">${out.join("")}</div>` : "";
+}
+
+function hojaLibreHTML(doc) {
+  if (!doc.length) return "";
   const titles = doc.filter((x) => x.type === "h1");
-  const rail = titles.length >= 2 ? `
-    <nav class="dot-rail" aria-label="Secciones del resumen">
-      ${titles.map((t) => `<button data-action="goto" data-target="${esc(t.id)}" title="${esc(t.text)}" aria-label="Ir a ${esc(t.text)}"></button>`).join("")}
-    </nav>` : "";
+  const rail = titles.length >= 2 ? `<nav class="dot-rail" aria-label="Secciones del resumen">${titles.map((t) => `<button type="button" data-action="goto" data-target="${esc(t.id)}" title="${esc(t.text)}" aria-label="Ir a ${esc(t.text)}"></button>`).join("")}</nav>` : "";
   return `<div class="free-body">${docViewHTML(doc)}${rail}</div>`;
 }
 
-function bookPageViewHTML(b) {
-  const filled = SECTIONS.filter((s) => b[s.key] && String(b[s.key]).trim());
-  const boxes = filled.length
-    ? `<div class="grid-gap">${filled.map((s) => `
-      <div class="box ${s.cls}">
-        <h3>${s.label}</h3>
-        <p>${linesToBlocks(b[s.key], b[s.key + "Marks"], b[s.key + "Aligns"]).map((l) =>
-          `<span class="ln"${alignAttr(l.align)}>${RT.toHTML(l.text, l.marks) || "<br>"}</span>`).join("")}</p>
-      </div>`).join("")}</div>`
-    : `<p class="book-notes-empty"><span>Aún no has escrito notas.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="edit">Editar resumen</button></p>`;
-  return `
-    <h2 class="page-title"${alignAttr(b.titleAlign)}>${RT.toHTML(b.title, b.titleMarks) || "Sin título"}</h2>
-    ${b.author ? `<p class="muted book-page-author"${alignAttr(b.authorAlign)}>${RT.toHTML(b.author, b.authorMarks)}</p>` : ""}
-    ${readingPanelHTML(b)}
-    <div class="book-divider"></div>
-    ${b.template === "free" ? freeViewHTML(b) : boxes}`;
+const largoDe = (t) => (t.length <= 90 ? "corta" : t.length <= 180 ? "media" : "larga");
+function bookReadHTML(b, pc) {
+  const r = Reading.info(b), libre = b.template === "free", notas = libroNotas(b), { list, rest } = Reading.chapters(notas), lee = r.status === "reading", fin = r.status === "done";
+  const conc = libre ? "" : String(b.conclusion || "").trim(), cita = libre ? "" : Reading.quote(b), out = [];
+  const lleno = (action, texto, extra = "") => `<button type="button" class="lleno" data-action="${action}"${extra}>${texto}</button>`;
+  if (fin && conc) out.push(`<div class="conclusion" data-largo="${largoDe(conc)}"><p>${seccionLineas(b, "conclusion").map((x) => renglon(x)).join("")}</p><small>Tu conclusión</small></div>`);
+  if (cita) out.push(`<blockquote class="cita" data-largo="${largoDe(cita)}">“${esc(cita)}”</blockquote>`);
+  const doc = libre ? notas.filter((x) => x.text.trim()) : [];
+  const cuerpo = (libre ? hojaLibreHTML(doc) : "") + (libre ? (lee && pc ? capitulosHTML(b, [], [], true) : "") : capitulosHTML(b, notas, list, pc));
+  if (cuerpo) out.push(cuerpo);
+  if (!libre) {
+    let primera = !!cita;
+    const citas = seccionLineas(b, "quotes").filter((x) => { if (primera && x.text.trim()) { primera = false; return false; } return true; });
+    out.push(parteHTML("notas", "Notas", rest.map((i) => notas[i])), parteHTML("ideas", "Ideas clave", seccionLineas(b, "ideas")), parteHTML("citas", cita ? "Más citas" : "Citas", citas), fin ? "" : parteHTML("cierre-libro", "Conclusión", seccionLineas(b, "conclusion")));
+  }
+  const dentro = out.join(""), vacio = !dentro || (lee && pc && !cita && !doc.length && !list.length && !conc && !b.ideas && !rest.length);
+  const solo = !dentro ? r.status === "" ? `<p class="grande">Todavía no lo empiezas.</p>${lleno("read-status", "Empezar a leer", ' data-value="reading"')}`
+    : lee ? `<p class="grande">Una frase por capítulo basta para recordar un libro.</p>`
+    : `<p class="grande">¿Qué te llevas de este libro?</p>${lleno("edit", "Escribir tu conclusión", ' data-section="conclusion"')}` : "";
+  return `<article class="lectura${solo || (fin && conc && !list.length && !rest.length && !b.ideas && !cita) ? " cerrado" : ""}${vacio ? " sin-notas" : ""}">${solo || dentro}<div class="pie-libro">${r.status === "" && dentro ? `<button type="button" class="accion" data-action="read-status" data-value="reading">Empezar a leer</button>` : ""}<button type="button" class="accion quieta" data-action="edit">Editar libro</button></div></article>`;
 }
 
-function bookEditHTML(d) {
-  const free = d.template === "free";
-  const editor = free
-    ? `<div class="editor-box"><div class="editor doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Contenido del resumen"></div></div>`
-    : SECTIONS.map((s) => `
-    <div class="box ${s.cls} block">
-      <h3>${s.label}</h3>
-      <div class="field editor doc sec-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(s.label)}" data-section="${s.key}"></div>
-    </div>`).join("");
-  return `
-    <div class="grid-gap">
-      <div class="field rt-edit rt-line" contenteditable="true" role="textbox" data-field="title" data-max="200" data-ph="Título del libro" aria-label="Título"${alignAttr(d.titleAlign)}>${RT.toHTML(d.title, d.titleMarks)}</div>
-      <div class="field rt-edit rt-line" contenteditable="true" role="textbox" data-field="author" data-max="200" data-ph="Autor" aria-label="Autor"${alignAttr(d.authorAlign)}>${RT.toHTML(d.author, d.authorMarks)}</div>
-      <div>
-        <p class="setting-label">Plantilla</p>
-        <div class="seg" role="radiogroup" aria-label="Plantilla del resumen">
-          <button data-action="template" data-value="blocks" class="${free ? "" : "active"}">Por bloques</button>
-          <button data-action="template" data-value="free" class="${free ? "active" : ""}">Libre</button>
-        </div>
-      </div>
-      ${editor}
-      <button data-action="done" class="btn-primary w-full py-3">Listo</button>
-    </div>`;
+function bookShelfHTML(actual, pc) {
+  const books = librosVivos(), c = Reading.counts(books);
+  if (!c.reading && !c.done) state.bookFilter = "all";
+  const shown = Reading.filter(books, state.bookFilter), f = state.bookFilter;
+  const filtro = c.reading || c.done ? `<div id="book-filter" class="seg" role="radiogroup" aria-label="Qué libros">${[["all", "Todos"], ["reading", "Leyendo"], ["done", "Terminados"]].map(([k, label]) => `<button type="button" data-filter="${k}" role="radio" aria-checked="${f === k}" class="${f === k ? "active" : ""}"><span>${label}</span></button>`).join("")}</div>` : "";
+  return `${filtro}<ul id="book-list" class="libros">${shown.map((b) => {
+    const r = Reading.info(b), aqui = pc && b === actual, prog = aqui && r.status === "reading" ? Reading.STATUS_LABEL.reading : Reading.progressText(b) || Reading.STATUS_LABEL[""];
+    return `<li class="book-card" data-book="${esc(b.id)}"${aqui ? ' aria-current="true"' : ""}><button type="button" class="book-open" data-action="open" aria-label="${esc([b.title || "Sin título", b.author, prog].filter(Boolean).join(", "))}. Abrir"><strong class="book-row-title">${libroTitulo(b)}</strong><small class="book-row-prog ${r.status}">${esc(prog)}</small>${b.author ? `<small class="book-row-author">${RT.toHTML(b.author, b.authorMarks)}</small>` : ""}${tieneTira(b) && !(aqui && recorridoHTML(b)) ? `<span class="tira chica" aria-hidden="true">${tiraTrazos(b)}</span>` : ""}</button>${aqui ? recorridoHTML(b) : ""}</li>`;
+  }).join("") || `<li class="nada">${f === "reading" ? "No estás leyendo ningún libro" : "Aún no terminas ningún libro"}</li>`}</ul>${pc ? `<button type="button" id="new-book" class="accion" data-action="bk-add">Nuevo libro</button>` : ""}`;
 }
+
+function renderBookView() {
+  const pc = PC.matches, books = librosVivos(), b = libroActual(), estante = !!b && (pc || state.shelf);
+  document.body.classList.toggle("sin-libros", !b);
+  const escribe = document.activeElement?.matches?.("#book-read [data-cap-texto]") ? document.activeElement : null, sitio = escribe && [escribe.dataset.capTexto, escribe.selectionStart, escribe.selectionEnd];
+  $("#book-shelf").innerHTML = b ? bookShelfHTML(b, pc) : "";
+  $("#book-shelf").classList.toggle("hidden", !estante);
+  $("#book-read").classList.toggle("hidden", !!b && !pc && state.shelf);
+  $("#book-read").innerHTML = b ? bookReadHTML(b, pc) : `<article class="lectura cerrado"><p class="grande">Con una frase por capítulo basta para recordar un libro.</p><button type="button" id="new-book" class="lleno" data-action="bk-add">Añadir el libro que lees</button></article>`;
+  const zona = $("#book-zone"), r = b && Reading.info(b), otros = books.length - 1;
+  zona.classList.toggle("hidden", pc || !b);
+  zona.innerHTML = pc || !b ? "" : state.shelf ? `<div class="hacer"><button type="button" id="new-book" class="accion" data-action="bk-add">Nuevo libro</button><button type="button" class="accion quieta" data-action="estante">Volver al libro</button></div>`
+    : `${recorridoHTML(b)}<div class="hacer">${r.status === "reading" ? `<button type="button" class="accion" data-action="cap-edit" data-n="${r.chapter}">Escribir resumen</button><button type="button" class="accion" data-action="cap-leido">Ya lo leí</button>` : ""}<button type="button" class="accion quieta" id="ver-estante" data-action="estante">${otros ? cuantas(otros, "libro más", "libros más") : "Mis libros"}</button></div>`;
+  if (sitio) { const t = $(`#book-read [data-cap-texto="${sitio[0]}"]`); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(sitio[1], sitio[2]); } }
+  updateActiveDots();
+  if (state.tab !== "books") return;
+  if (b) state.book = b.id; // mientras la miras, un cambio de otro dispositivo no la cambia por otra
+  const titulo = $("#page-title"), lista = !pc && state.shelf && b, n = Reading.counts(books).reading;
+  titulo.innerHTML = lista ? cuantas(books.length, "libro", "libros") : b ? libroTitulo(b) : "Sin libros";
+  const largo = lista || !b ? 0 : b.title.length;
+  titulo.classList.toggle("medio", largo > 14 && largo <= 26);
+  titulo.classList.toggle("largo", largo > 26);
+  if (b && !lista && RT.cleanAlign(b.titleAlign)) titulo.dataset.align = b.titleAlign; else delete titulo.dataset.align;
+  $("#page-sub").textContent = lista ? (n ? `${n} en lectura` : "Ninguno en lectura") : !b ? "todavía" : Reading.progressText(b) || Reading.STATUS_LABEL[""];
+}
+PC.addEventListener("change", () => { if (PC.matches) cierraEstante(); renderBooks(); });
 
 function renderBooks() {
   closeSlash();
-  renderBookList();
+  renderBookView();
   renderBookPage();
 }
+/* Al entrar a la pestaña se vuelve al libro que lees; al salir se guarda lo que estuvieras editando */
+function entrarLibros() { Object.assign(state, { book: null, cap: 0, capEdit: 0, bookFilter: "all" }); cierraEstante(); renderBookView(); }
+function salirLibros() {
+  if (state.openBook) closeBook();
+  cierraEstante();
+  $("#page-title").classList.remove("medio", "largo");
+  delete $("#page-title").dataset.align;
+}
+function cierraEstante() { if (state.shelf) { state.shelf = false; soltarCapa("#book-shelf"); } }
+function verLibro(id) { Object.assign(state, { book: id, cap: 0, capEdit: 0 }); cierraEstante(); renderBookView(); window.scrollTo(0, 0); }
 
-/* Portada de color fija para cada libro (sale de su id) */
-const COVERS = [["#1f3a5f", "#f7e7c6"], ["#e8d5b5", "#3b2a14"], ["#7a2e3a", "#fbe9e7"], ["#2f5d50", "#e9f5ec"], ["#4b3f72", "#efeafb"], ["#c8553d", "#fff4ec"], ["#22313f", "#d9f0ff"], ["#d9c8f0", "#2e1d4f"]];
-function bookCover(b) {
-  let h = 0;
-  for (const ch of String(b.id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const [bg, fg] = COVERS[h % COVERS.length];
-  return `--cover:${bg};--cover-ink:${fg}`;
+function irCapitulo(n) {
+  const b = libroActual(), total = Reading.info(b).chapters || Reading.MAX;
+  state.cap = Math.min(total, Math.max(1, n));
+  renderBookView();
+  const c = b.template === "free" && Reading.chapters(libroNotas(b)).list.find((x) => x.n === state.cap);
+  if (c) $(`#book-read .blk[data-id="${CSS.escape(b.doc[c.lines[0].i].id)}"]`)?.scrollIntoView({ block: "center" }); else window.scrollTo(0, 0);
 }
 
-function bookCoverHTML(b, size = "") {
-  const title = String(b.title || "").trim() || "Sin título";
-  return `<span class="book-cover ${size}" style="${bookCover(b)}" aria-hidden="true"><span class="book-cover-spine"></span><span class="book-cover-title">${esc(title)}</span></span>`;
-}
-
-function readingBarHTML(r) {
-  return r.pct === null ? "" : `<span class="read-bar" role="progressbar" aria-valuenow="${r.pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Avance del libro"><i style="--p:${r.pct / 100}"></i></span>`;
-}
-
-/* «Leyendo ahora»: el libro en curso (única caja), con su capítulo y atajos para avanzar o resumir */
-function readingNowHTML() {
-  const list = Reading.reading(state.books.filter((b) => !b.isNew))
-    .sort((x, y) => (y.updatedAt || 0) - (x.updatedAt || 0));
-  const b = list[0];
-  if (!b) return "";
-  const r = Reading.info(b);
-  const prog = Reading.progressText(b);
-  const aLabel = [b.title || "Sin título", b.author, prog].filter(Boolean).join(", ") + ". Abrir";
-  return `
-    <section class="reading-card" data-book="${b.id}" aria-label="Leyendo ahora">
-      <button type="button" class="reading-open" data-action="open" aria-label="${esc(aLabel)}">
-        ${bookCoverHTML(b, "big")}
-        <span class="reading-main">
-          <span class="reading-title">${RT.toHTML(b.title, b.titleMarks) || "Sin título"}</span>
-          ${b.author ? `<span class="reading-author">${RT.toHTML(b.author, b.authorMarks)}</span>` : ""}
-          <span class="reading-prog">${esc(prog)}</span>
-          ${readingBarHTML(r)}
-        </span>
-      </button>
-      <div class="reading-actions">
-        <button type="button" class="btn-secondary" data-action="chap-inc" ${r.chapters && r.chapter >= r.chapters ? "disabled" : ""}>+1 capítulo</button>
-        <button type="button" class="btn-secondary" data-action="chap-note">Resumir el ${r.chapter}</button>
-      </div>
-    </section>`;
-}
-
-function renderBookList() {
-  const books = state.books;
-  const c = Reading.counts(books);
-  if (!c.reading && !c.done) state.bookFilter = "all";
-  const shown = Reading.filter(books, state.bookFilter);
-  $("#reading-now").innerHTML = readingNowHTML();
-  $("#book-filter").innerHTML = c.reading || c.done ? [["all", "Todos"], ["reading", "Leyendo"], ["done", "Terminados"]]
-    .map(([k, label]) => `<button type="button" class="bk-chip ${state.bookFilter === k ? "active" : ""}" data-filter="${k}" role="radio" aria-checked="${state.bookFilter === k}"><span>${label}</span></button>`).join("") : "";
-  const filterEmptyMsg = state.bookFilter === "reading" ? "No estás leyendo ningún libro." : "Aún no terminas ningún libro.";
-  $("#book-list").innerHTML = shown.map((b) => {
-    const r = Reading.info(b), prog = Reading.progressText(b) || "Sin empezar";
-    const aLabel = [b.title || "Sin título", b.author, prog].filter(Boolean).join(", ") + ". Abrir";
-    return `
-    <article class="book-card" data-book="${b.id}" style="${bookCover(b)}">
-      <button type="button" class="book-open" data-action="open" aria-label="${esc(aLabel)}">
-        <span class="book-open-inner">
-          ${bookCoverHTML(b)}
-          <span class="book-row-main">
-            <span class="book-row-title">${RT.toHTML(b.title, b.titleMarks) || "Sin título"}</span>
-            ${b.author ? `<span class="book-row-author">${RT.toHTML(b.author, b.authorMarks)}</span>` : ""}
-            <span class="book-row-prog ${r.status}">${esc(prog)}</span>
-          </span>
-        </span>
-      </button>
-    </article>`;
-  }).join("") || (books.length ? `<p class="bk-filter-empty">${filterEmptyMsg}</p>` : "");
-  $("#book-empty").classList.toggle("hidden", books.length > 0);
-}
-$("#book-filter").addEventListener("click", (e) => {
-  const btn = e.target.closest("[data-filter]");
-  if (!btn) return;
-  state.bookFilter = btn.dataset.filter;
-  renderBookList();
+/* La tira se arrastra con el dedo, se toca o se mueve con las flechas */
+let tiraCaja = null;
+const enTira = (x) => { const b = libroActual(), n = Math.min(Reading.info(b).chapters, Math.max(1, Math.ceil((x - tiraCaja.left) / tiraCaja.width * Reading.info(b).chapters))); if (n !== capDesde(b)) irCapitulo(n); };
+$("#tab-books").addEventListener("pointerdown", (e) => { const t = e.target.closest("[data-tira]"); if (t && !e.button) { tiraCaja = t.getBoundingClientRect(); enTira(e.clientX); } });
+window.addEventListener("pointermove", (e) => { if (tiraCaja) enTira(e.clientX); });
+["pointerup", "pointercancel"].forEach((t) => window.addEventListener(t, () => { tiraCaja = null; }));
+$("#tab-books").addEventListener("keydown", (e) => {
+  const paso = e.target.matches("[data-tira]") && { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
+  if (paso) { e.preventDefault(); irCapitulo(capDesde(libroActual()) + paso); $("#tab-books [data-tira]")?.focus({ preventScroll: true }); }
 });
 
-const CHAP_ICONS = {
-  minus: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>`,
-  plus: `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke, 2)" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-};
-
-/* Panel de lectura en la página del resumen (sin caja): estado, capítulo actual y total */
-function readingPanelHTML(b) {
-  const r = Reading.info(b);
-  const seg = `<div class="tab-rail read-seg" role="radiogroup" aria-label="Estado de lectura">${Reading.STATUSES.map((k) =>
-    `<button type="button" data-action="read-status" data-value="${k}" role="radio" aria-checked="${r.status === k}" class="${r.status === k ? "active" : ""}"><span>${Reading.STATUS_LABEL[k]}</span></button>`).join("")}</div>`;
-  if (r.status === "done") return `<div class="read-panel">${seg}<p class="read-done">✓ ${esc(Reading.progressText(b))}</p>${readingBarHTML(r)}</div>`;
-  if (r.status !== "reading") return `<div class="read-panel">${seg}</div>`;
-  return `
-    <div class="read-panel">${seg}
-      <div class="chap-row">
-        <button type="button" class="icon-btn chap-step" data-action="chap-dec" aria-label="Capítulo anterior" ${r.chapter <= 1 ? "disabled" : ""}>${CHAP_ICONS.minus}</button>
-        <p class="chap-now" aria-live="polite">Capítulo <b>${r.chapter}</b> de
-          <input id="book-chapters" class="chap-total" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="3" value="${r.chapters || ""}" placeholder="?" aria-label="Total de capítulos"></p>
-        <button type="button" class="icon-btn chap-step" data-action="chap-inc" aria-label="Capítulo siguiente" ${r.chapters && r.chapter >= r.chapters ? "disabled" : ""}>${CHAP_ICONS.plus}</button>
-      </div>
-      ${readingBarHTML(r)}
-      <button type="button" class="btn-secondary read-sum-btn" data-action="chap-note">Resumir el capítulo ${r.chapter}</button>
-    </div>`;
-}
-
-/* Aplica un cambio de lectura al libro (y al borrador si se está editando, para que el guardado no lo deshaga) */
-function applyReading(book, patch) {
-  if (!book || !patch) return;
-  Object.assign(book, patch);
-  if (!book.doneAt) delete book.doneAt;
-  const d = state.drafts.get(book.id);
-  if (d) { Object.assign(d, patch); if (!d.doneAt) delete d.doneAt; }
-  commitBooks();
-  renderBooks();
-}
-
-function openChapterSheet(book) {
-  const r = Reading.info(book);
-  state.chapterBook = book.id;
-  $("#chapter-sheet-title").textContent = `Resumir el capítulo ${r.chapter}`;
-  $("#chapter-sheet-book").textContent = book.title || "Sin título";
-  $("#chapter-note").value = "";
-  $("#chapter-save").textContent = r.chapters && r.chapter >= r.chapters ? "Guardar y terminar el libro" : `Guardar y pasar al ${r.chapter + 1}`;
+/* Escribir un capítulo: en el celular, en una hoja; en el computador, dentro del texto */
+function abreCapitulo(b, n) {
+  if (PC.matches) {
+    state.capEdit = Reading.info(b).status === "reading" && n === Reading.info(b).chapter ? 0 : n;
+    renderBookView();
+    const t = $(`#book-read [data-cap-texto="${n}"]`);
+    if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    return;
+  }
+  state.chapterBook = b.id;
+  $("#chapter-sheet-title").textContent = `${b.title || "Sin título"}, capítulo ${n}`;
+  $("#chapter-sheet-body").innerHTML = capEditorHTML(b, n);
   openSheet("#chapter-sheet");
-  setTimeout(() => $("#chapter-note").focus(), 50);
+  setTimeout(() => { const t = $("#chapter-sheet textarea"); t?.focus(); t?.setSelectionRange(t.value.length, t.value.length); }, 50);
 }
 function closeChapterSheet() { closeSheet("#chapter-sheet"); state.chapterBook = null; }
-$("#chapter-save").addEventListener("click", () => {
-  const book = state.books.find((b) => b.id === state.chapterBook);
-  closeChapterSheet();
-  if (book) applyReading(book, Reading.addChapterNote(book, $("#chapter-note").value, Date.now(), uid()));
-});
 $("#chapter-sheet-close").addEventListener("click", closeChapterSheet);
-$("#chapter-sheet").addEventListener("click", (e) => { if (e.target === $("#chapter-sheet")) closeChapterSheet(); });
-$("#book-page").addEventListener("change", (e) => {
-  if (e.target.id !== "book-chapters") return;
-  const book = state.books.find((b) => b.id === $("#book-page").dataset.book);
-  applyReading(book, Reading.setTotal(book, e.target.value));
+$("#chapter-sheet").addEventListener("click", (e) => {
+  if (e.target === $("#chapter-sheet")) return closeChapterSheet();
+  const btn = e.target.closest("[data-action=cap-save]"), b = state.books.find((x) => x.id === state.chapterBook);
+  if (!btn) return;
+  const texto = $("#chapter-sheet textarea").value;
+  closeChapterSheet();
+  if (b) guardaCapitulo(b, Number(btn.dataset.n), texto);
+});
+document.addEventListener("input", (e) => {
+  const n = e.target.dataset?.capTexto, id = n && (state.chapterBook || libroActual()?.id);
+  if (!id) return;
+  if (e.target.value.trim()) state.capDrafts[`${id}|${n}`] = e.target.value; else delete state.capDrafts[`${id}|${n}`];
+  save(KEYS.capDrafts, state.capDrafts);
+});
+document.addEventListener("keydown", (e) => { // Ctrl + Enter guarda el capítulo
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.matches?.("[data-cap-texto]")) { e.preventDefault(); e.target.parentElement.querySelector("[data-action=cap-save]").click(); }
 });
 
-function closeBookMenu() {
-  const m = $("#book-menu");
-  if (m) m.classList.add("hidden");
-  $("#book-more-btn")?.setAttribute("aria-expanded", "false");
+/* ---- La página de editar: todos los campos del libro, con guardado automático ---- */
+function bookMetaHTML(d) {
+  const r = Reading.info(d), num = (id, v, label, ph) => `<input id="${id}" class="num" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="3" value="${v || ""}" placeholder="${ph}" aria-label="${label}">`;
+  const total = num("book-chapters", r.chapters, "Total de capítulos", "?");
+  return `<div class="par"><h3>Lectura</h3><div class="niveles seg" role="radiogroup" aria-label="Estado de lectura">${Reading.STATUSES.map((k) => `<button type="button" role="radio" data-action="read-status" data-value="${k}" aria-checked="${r.status === k}" class="${r.status === k ? "active" : ""}"><span>${Reading.STATUS_LABEL[k]}</span></button>`).join("")}</div></div>
+    <div class="par"><h3>${r.status === "reading" ? "Capítulo" : "Capítulos"}</h3><p class="voy">${r.status === "reading" ? `${num("book-chapter", r.chapter, "Capítulo en el que vas", "1")} de ` : ""}${total}</p></div>`;
 }
-function toggleBookMenu() {
-  const m = $("#book-menu");
-  if (!m) return;
-  const open = m.classList.contains("hidden");
-  m.classList.toggle("hidden", !open);
-  $("#book-more-btn")?.setAttribute("aria-expanded", String(open));
+function bookEditHTML(d) {
+  const free = d.template === "free";
+  const linea = (campo, ph, label) => `<div class="field rt-edit rt-line" contenteditable="true" role="textbox" data-field="${campo}" data-max="200" data-ph="${ph}" aria-label="${label}"${alignAttr(d[campo + "Align"])}>${RT.toHTML(d[campo], d[campo + "Marks"])}</div>`;
+  return `<div class="ficha libro-ficha">
+      ${linea("title", "Título del libro", "Título")}
+      <div class="par"><h3>Autor</h3>${linea("author", "Quién lo escribió", "Autor")}</div>
+      <div id="book-meta">${bookMetaHTML(d)}</div>
+      <div class="par"><h3>Forma</h3><div class="niveles seg" role="radiogroup" aria-label="Forma del resumen">${[["blocks", "Por bloques"], ["free", "Hoja libre"]].map(([k, t]) => `<button type="button" role="radio" data-action="template" data-value="${k}" aria-checked="${free === (k === "free")}" class="${free === (k === "free") ? "active" : ""}"><span>${t}</span></button>`).join("")}</div></div>
+    </div>
+    ${free ? `<div class="editor-box"><div class="editor doc" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Contenido del resumen"></div></div>`
+    : SECTIONS.map((s) => `<section class="parte-ed ${s.cls}"><h3>${s.label}</h3><div class="field editor doc sec-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(s.label)}" data-section="${s.key}"></div></section>`).join("")}
+    ${d.isNew ? "" : '<footer class="cierre"><button type="button" class="accion quieta" data-action="delete">Eliminar libro</button></footer>'}`;
 }
 
 function renderBookPage() {
-  closeBookMenu();
-  const page = $("#book-page");
-  const book = state.books.find((b) => b.id === state.openBook);
-  if (!book) { page.classList.add("hidden"); soltarCapa("#book-page"); document.body.classList.remove("no-scroll"); return; }
-  const editing = state.editing.has(book.id);
+  const page = $("#book-page"), book = state.books.find((b) => b.id === state.openBook);
+  if (!book || !state.editing.has(book.id)) { page.classList.add("hidden"); soltarCapa("#book-page"); document.body.classList.remove("no-scroll"); return; }
   page.dataset.book = book.id;
   page.classList.remove("hidden");
   registrarCapa("#book-page");
   document.body.classList.add("no-scroll");
-  $("#book-back").classList.toggle("hidden", editing);
-  $("#book-bar-actions").classList.toggle("hidden", editing);
-  $("#book-bar-label").textContent = editing ? "Se guarda automáticamente" : "";
-  $("#book-detail").innerHTML = editing ? bookEditHTML(state.drafts.get(book.id)) : bookPageViewHTML(book);
   const draft = state.drafts.get(book.id);
+  $("#book-detail").innerHTML = bookEditHTML(draft);
   const ed = $("#book-detail .editor:not(.sec-editor)");
   const autosave = () => scheduleBookSave(book.id);
   if (ed) mountEditor(ed, draft.doc, autosave);
@@ -2239,16 +2264,26 @@ function renderBookPage() {
     el.style.setProperty("--ph", JSON.stringify(s.hint));
     mountEditor(el, linesToBlocks(draft[s.key], draft[s.key + "Marks"], draft[s.key + "Aligns"]), autosave, { plain: true });
   });
-  updateActiveDots();
 }
 
-function openBook(id) {
+function openBook(id, seccion) {
+  const book = state.books.find((b) => b.id === id);
+  if (!book) return;
+  if (state.openBook && state.openBook !== id) closeBook();
+  if (!state.editing.has(id)) beginEdit(book);
   state.openBook = id;
   renderBooks();
   $("#book-page").scrollTop = 0;
+  if (seccion) $(`#book-detail .sec-editor[data-section="${seccion}"] .blk`)?.scrollIntoView({ block: "center" });
 }
+/* Termina la edición. Todo se guardó solo; un libro nuevo que quedó vacío no se crea. */
 function closeBook() {
-  closeBookMenu();
+  const id = state.openBook, book = state.books.find((b) => b.id === id);
+  if (id && state.editing.has(id)) {
+    saveBookDraft(id);
+    endEdit(id);
+    if (book && book.isNew) state.books = state.books.filter((b) => b.id !== id); else if (book && state.book !== id) Object.assign(state, { book: id, cap: 0, capEdit: 0 });
+  }
   state.openBook = null;
   renderBooks();
 }
@@ -2258,20 +2293,14 @@ function persistBooks() { commitBooks(); renderBooks(); }
 
 /* Punto activo del carril: el último título que ya pasó por la parte alta de la pantalla */
 function updateActiveDots() {
-  $$(".free-body").forEach((body) => {
-    const heads = [...body.querySelectorAll('.blk[data-type="h1"]')];
-    if (!heads.length) return;
-    let current = heads[0].dataset.id;
-    heads.forEach((h) => { if (h.getBoundingClientRect().top <= 120) current = h.dataset.id; });
-    const scroller = body.closest(".page");
-    const atBottom = scroller ? scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4
-      : innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
-    if (atBottom && scroller && scroller.scrollTop > 0) current = heads[heads.length - 1].dataset.id;
-    body.querySelectorAll(".dot-rail button").forEach((b) => b.classList.toggle("active", b.dataset.target === current));
-  });
+  const body = $("#book-read .free-body"), heads = body ? [...body.querySelectorAll('.blk[data-type="h1"]')] : [];
+  if (!heads.length) return;
+  let current = heads[0].dataset.id;
+  heads.forEach((h) => { if (h.getBoundingClientRect().top <= 180) current = h.dataset.id; });
+  if (scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 4) current = heads[heads.length - 1].dataset.id;
+  body.querySelectorAll(".dot-rail button").forEach((b) => b.classList.toggle("active", b.dataset.target === current));
 }
 window.addEventListener("scroll", updateActiveDots, { passive: true });
-$("#book-page").addEventListener("scroll", updateActiveDots, { passive: true });
 
 function beginEdit(book) {
   state.drafts.set(book.id, { template: "blocks", doc: [], ...clone(book) });
@@ -2323,89 +2352,72 @@ function blocksToText(blocks) {
 }
 
 function createNewBook() {
+  if (state.openBook) closeBook();
   const book = {
     id: uid(), title: "", author: "", template: state.settings.lastTemplate || "blocks",
     ideas: "", notes: "", quotes: "", conclusion: "", doc: [], collapsed: false, isNew: true,
   };
   state.books.unshift(book);
-  beginEdit(book);
+  cierraEstante();
   openBook(book.id);
   $('#book-detail [data-field="title"]')?.focus();
 }
 
-$("#book-empty")?.addEventListener("click", (e) => {
-  if (e.target.closest("[data-action='bk-add']")) createNewBook();
-});
+/* Lectura, capítulo y total mientras se edita: van al borrador y se guardan con lo demás, sin repintar los cuadros */
+function cambiaMeta(patch) {
+  const id = $("#book-page").dataset.book, d = state.drafts.get(id);
+  if (!d || !patch) return;
+  Object.assign(d, patch);
+  $("#book-meta").innerHTML = bookMetaHTML(d);
+  scheduleBookSave(id);
+}
 
 function onBookClick(e) {
-  if (!e.target.closest("#book-more-btn") && !e.target.closest("#book-menu")) closeBookMenu();
-  const card = e.target.closest("[data-book]");
-  const btn = e.target.closest("[data-action]");
-  if (!card || !btn) return;
-  const book = state.books.find((b) => b.id === card.dataset.book);
+  const btn = e.target.closest("[data-action], [data-filter]");
+  if (!btn) return;
+  if (btn.dataset.filter) { state.bookFilter = btn.dataset.filter; renderBookView(); $(`#book-filter [data-filter=${state.bookFilter}]`)?.focus({ preventScroll: true }); return; }
+  const action = btn.dataset.action, editando = !!btn.closest("#book-page"), n = Number(btn.dataset.n);
+  if (action === "bk-add") return createNewBook();
+  const book = editando ? state.books.find((b) => b.id === state.openBook) : libroActual();
   if (!book) return;
   const d = state.drafts.get(book.id);
-  const action = btn.dataset.action;
-
-  if (d && action === "template") {
-    syncDraft(card, d);
-    d.template = btn.dataset.value;
-    renderBooks();
-    scheduleBookSave(book.id);
-    return;
-  }
-
   switch (action) {
-    case "open":
-      openBook(book.id);
+    case "open": if (state.openBook) closeBook(); verLibro(btn.closest("[data-book]").dataset.book); break;
+    case "estante":
+      if (state.shelf) cierraEstante(); else { state.shelf = true; $("#book-shelf").classList.remove("hidden"); registrarCapa("#book-shelf"); }
+      renderBookView();
+      window.scrollTo(0, 0);
       break;
-    case "book-more":
-      toggleBookMenu();
-      break;
+    case "edit": openBook(book.id, btn.dataset.section); break;
     case "read-status":
-      applyReading(book, Reading.setStatus(book, btn.dataset.value, Date.now()));
+      if (editando) { cambiaMeta(Reading.setStatus(d, btn.dataset.value, Date.now())); $("#book-meta .active")?.focus({ preventScroll: true }); }
+      else applyReading(book, Reading.setStatus(book, btn.dataset.value, Date.now()), Reading.STATUS_LABEL[btn.dataset.value]);
       break;
-    case "chap-inc":
-      if (btn.closest("#reading-now")) {
-        const prev = { reading: book.reading || "", chapter: book.chapter || 1, doneAt: book.doneAt || "" };
-        applyReading(book, Reading.step(book, 1));
-        showUndo(`Vas en el capítulo ${Reading.info(book).chapter}`, () => applyReading(book, prev));
-      } else {
-        applyReading(book, Reading.step(book, 1));
-      }
+    case "cap-edit": abreCapitulo(book, n); break;
+    case "cap-save": guardaCapitulo(book, n, btn.parentElement.querySelector("[data-cap-texto]").value); break;
+    case "cap-leido": state.cap = 0; applyReading(book, Reading.addChapterNote(book, "", Date.now()), `Capítulo ${Reading.info(book).chapter} leído`); break;
+    case "cap-ir": irCapitulo(n); break;
+    case "cap-prev": case "cap-next":
+      irCapitulo(capDesde(book) + (action === "cap-prev" ? -1 : 1));
+      $(`#tab-books [data-action=${action}]:not(:disabled)`)?.focus({ preventScroll: true });
       break;
-    case "chap-dec":
-      applyReading(book, Reading.step(book, -1));
-      break;
-    case "chap-note":
-      openChapterSheet(book);
-      break;
-    case "goto": {
-      const target = card.querySelector(`.blk[data-type="h1"][data-id="${btn.dataset.target}"]`);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-      break;
-    }
-    case "edit":
-      closeBookMenu();
-      beginEdit(book);
-      renderBooks();
+    case "goto": $(`#book-read .blk[data-type="h1"][data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
+    case "template":
+      syncDraft($("#book-page"), d);
+      d.template = btn.dataset.value;
+      renderBookPage();
+      scheduleBookSave(book.id);
       break;
     case "delete":
-      closeBookMenu();
-      askConfirm(`¿Eliminar el resumen "${book.title || "Sin título"}"?`).then((ok) => {
+      askConfirm(`¿Eliminar "${book.title || "Sin título"}" y todo su resumen?`).then((ok) => {
         if (!ok) return;
         state.books = state.books.filter((b) => b.id !== book.id);
         endEdit(book.id);
-        state.openBook = null;
+        Object.assign(state, { openBook: null, book: null, cap: 0 });
         persistBooks();
       });
       break;
-    case "done": // «Listo»: todo se guardó solo; aquí solo se termina la edición
-      saveBookDraft(book.id);
-      endEdit(book.id);
-      if (book.isNew) { state.books = state.books.filter((b) => b.id !== book.id); state.openBook = null; } // quedó vacío: no se crea
-      renderBooks();
-      break;
+    case "done": closeBook(); break;
   }
 }
 
@@ -2444,32 +2456,32 @@ function saveBookDraft(id) {
   const hasContent = out.title || out.author || SECTIONS.some((s) => out[s.key]) || out.doc.length;
   if (book.isNew && !hasContent) return; // un resumen nuevo no existe (ni se sincroniza) hasta que tiene algo escrito
   delete out.isNew; delete book.isNew; delete d.isNew;
+  if (!out.doneAt) drop("doneAt");
   Object.assign(book, out);
   if (state.settings.lastTemplate !== out.template) { state.settings.lastTemplate = out.template; save(KEYS.settings, state.settings); }
   commitBooks();
-  renderBookList();
+  renderBookView();
 }
 
 /* Título y autor (campos de una línea) también disparan el guardado automático */
 $("#book-page").addEventListener("input", (e) => {
-  if (e.target.id === "book-chapters") {
-    e.target.value = e.target.value.replace(/\D/g, "").slice(0, 3);
-    return;
-  }
+  if (e.target.matches(".num")) { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 3); return; }
   const id = $("#book-page").dataset.book;
   if (id && state.editing.has(id) && e.target.closest(".rt-line[data-field]")) scheduleBookSave(id);
 });
-$("#book-page").addEventListener("keydown", (e) => {
-  if (e.target.id === "book-chapters" && e.key === "Enter") { e.preventDefault(); e.target.blur(); }
+$("#book-page").addEventListener("change", (e) => {
+  const d = state.drafts.get($("#book-page").dataset.book), v = e.target.value;
+  if (!d || !e.target.matches(".num")) return;
+  alSoltar(() => cambiaMeta(e.target.id === "book-chapters" ? Reading.setTotal(d, v) : Reading.step(d, (Number(v) || 1) - Reading.info(d).chapter)));
 });
+$("#book-page").addEventListener("keydown", (e) => { if (e.target.matches(".num") && e.key === "Enter") { e.preventDefault(); e.target.blur(); } });
 
 /* Guarda ya lo que esté a medio escribir (al ocultar o cerrar la app) */
 function flushEdits() {
   if (state.notesTask) { clearTimeout(notesTimer); saveNotes(); }
   if (bookTimerId) saveBookDraft(bookTimerId);
 }
-$("#book-list").addEventListener("click", onBookClick);
-$("#reading-now").addEventListener("click", onBookClick);
+$("#tab-books").addEventListener("click", onBookClick);
 $("#book-page").addEventListener("click", onBookClick);
 
 /* ---------- Rutina: pendientes de cada día, semana y mes, y resumen semanal ----------
@@ -2482,20 +2494,10 @@ function commitRoutine() {
   scheduleSync();
 }
 
-const RT_GROUPS = [
-  { freq: "daily", label: "Hoy", all: "Cada día", unit: "días" },
-  { freq: "weekly", label: "Esta semana", all: "Cada semana", unit: "semanas" },
-  { freq: "monthly", label: "Este mes", all: "Cada mes", unit: "meses" },
-];
-const RT_ICONS = {
-  check: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
-  grab: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M5 8h14M5 12h14M5 16h14"/></svg>`,
-  edit: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/></svg>`,
-  del: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`,
-  plus: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`,
-  prev: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>`,
-  next: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>`,
-};
+const RT_SEGUIDOS = { daily: "días seguidos", weekly: "semanas seguidas", monthly: "meses seguidos" };
+const trazo = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+const RT_ICONS = { prev: trazo("M15 5l-7 7 7 7"), next: trazo("M9 5l7 7-7 7"), up: trazo("M12 19V5M6 11l6-6 6 6"), down: trazo("M12 5v14M6 13l6 6 6-6") };
+const rtDia = (i) => Routine.DAY_NAME[i].slice(0, 3);
 const capital = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const rtJustChecked = new Set();
 function markRoutineJustChecked(key) {
@@ -2503,281 +2505,150 @@ function markRoutineJustChecked(key) {
   setTimeout(() => rtJustChecked.delete(key), 300);
 }
 
-function routineTodayHTML() {
-  const date = today(), t = Routine.today(state.routine, date), edit = state.routineEdit;
-  const all = Routine.items(state.routine);
-  if (!all.length) {
-    return `<p class="rt-empty"><span>Tu rutina está vacía.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="rt-add">Crear hábito</button></p>`;
-  }
-  const pulse = edit ? "" : t.total ? `
-    <div class="rt-pulse">
-      <p class="rt-pulse-text" id="routine-count" aria-live="polite">${t.done} de ${t.total} hecho${t.total === 1 ? "" : "s"} hoy</p>
-      <div class="bar rt-bar" role="progressbar" aria-label="Avance de hoy" aria-valuemin="0" aria-valuemax="${t.total}" aria-valuenow="${t.done}">
-        <span style="--p:${t.done / t.total}"></span>
-      </div>
-    </div>` : `<div class="rt-pulse"><p class="rt-pulse-text" id="routine-count" aria-live="polite">Hoy no toca nada</p></div>`;
-  const groups = RT_GROUPS.map((g) => {
-    const rows = edit ? Routine.items(state.routine, g.freq).map((item) => ({ item, done: false })) : t[g.freq];
-    if (!rows.length) return "";
-    return `
-      <section class="rt-group" data-freq="${g.freq}" aria-label="${edit ? g.all : g.label}">
-        <h2 class="rt-group-head"><span>${edit ? g.all : g.label}</span></h2>
-        <ul class="rt-list">${rows.map((r) => routineRowHTML(r.item, r.done, edit, date, g.unit)).join("")}</ul>
-      </section>`;
-  }).join("");
-  const editAdd = edit ? `
-    <div class="rt-edit-add">
-      <button type="button" class="btn-secondary rt-add-btn" data-action="rt-add">${RT_ICONS.plus}Añadir hábito</button>
-    </div>` : "";
-  return `${pulse}<div class="rt-groups">${groups}${editAdd}</div>`;
+/* Una sola pantalla: qué falta hoy y cómo va la semana. Siete columnas de barras, una barra por día;
+   lo semanal y lo mensual es una sola barra tan ancha como las siete columnas. */
+const rtFaltan = (date) => Routine.today(state.routine, date).daily.filter((r) => !r.done).map((r) => r.item);
+function rtRango(dates) {
+  const a = Routine.parseDate(dates[0]), b = Routine.parseDate(dates[6]), mes = (d, month) => d.toLocaleDateString("es", { month }).replace(".", "");
+  return a.getMonth() === b.getMonth() ? `${a.getDate()} al ${b.getDate()} de ${mes(b, "long")}` : `${a.getDate()} ${mes(a, "short")} al ${b.getDate()} ${mes(b, "short")}`;
 }
-
-function routineRowHTML(item, done, edit, date, unit) {
-  const days = Routine.describeDays(item);
-  const label = `<span class="rt-text">${esc(item.text)}${days ? `<small>${esc(days)}</small>` : ""}</span>`;
-  if (edit) {
-    return `
-      <li class="rt-item editing" data-id="${esc(item.id)}">
-        <div class="rt-edit-row">
-          <button type="button" class="rt-grab" data-action="rt-grab" aria-label="Reordenar ${esc(item.text)}">${RT_ICONS.grab}</button>
-          ${label}
-          <div class="rt-edit-actions">
-            <button type="button" class="icon-btn" data-action="rt-item-edit" aria-label="Editar ${esc(item.text)}">${RT_ICONS.edit}</button>
-            <button type="button" class="icon-btn" data-action="rt-item-del" aria-label="Borrar ${esc(item.text)}">${RT_ICONS.del}</button>
-          </div>
-        </div>
-      </li>`;
-  }
-  const streak = Routine.periodStreak(state.routine, item, date);
-  const streakTxt = streak >= 2 ? `${streak} ${unit}` : "";
-  return `
-    <li class="rt-item ${done ? "done" : ""} ${rtJustChecked.has(item.id) ? "just-done" : ""}" data-id="${esc(item.id)}">
-      <button type="button" class="rt-row" data-action="rt-toggle" role="checkbox" aria-checked="${done}" aria-label="${esc(item.text)}${streakTxt ? `, racha de ${streakTxt}` : ""}">
-        <span class="rt-check" aria-hidden="true">${RT_ICONS.check}</span>
-        ${label}
-        ${streakTxt ? `<span class="rt-streak">${streakTxt}</span>` : ""}
-      </button>
-    </li>`;
+function rtFrecuencia(item) {
+  if (item.freq === "weekly") return "una vez por semana";
+  if (item.freq === "monthly") return "una vez al mes";
+  const d = Routine.describeDays(item);
+  return !d ? "cada día" : d.includes(",") ? item.days.map((n) => rtDia(n - 1)).join(", ") : d;
 }
-
-const RT_CELL_LABEL = { done: "hecho", miss: "no se hizo", pending: "hoy, sin marcar", future: "aún no llega", na: "no tocaba" };
-
-function routineWeekHTML() {
-  const all = Routine.items(state.routine);
-  if (!all.length) {
-    return `<p class="rt-empty"><span>Tu rutina está vacía.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="rt-add">Crear hábito</button></p>`;
+const RT_CELL_LABEL = { done: "hecho", miss: "no se hizo", pending: "sin marcar" };
+function rtBarra(item, date, estado, cls, cuando, action) {
+  const key = `${item.id}|${date}`;
+  return `<button type="button" class="tecla ${cls}" data-action="${action}" data-date="${date}" role="checkbox" aria-checked="${estado === "done"}" aria-label="${esc(item.text)}, ${cuando}: ${RT_CELL_LABEL[estado]}"${rtJustChecked.has(key) ? " data-recien" : ""}><i class="c-${estado}"></i></button>`;
+}
+function rtPauta(item, s, now, fila) {
+  const n = Routine.periodStreak(state.routine, item, now), quieta = `<i class="c-`;
+  let nota, barras;
+  if (item.freq === "daily") {
+    nota = n > 1 ? `${n} ${RT_SEGUIDOS.daily}` : item.days.length ? rtFrecuencia(item) : "";
+    barras = `<div class="siete">${fila.cells.map((c, i) => c === "na" || c === "future" ? `<span class="${c}">${quieta}${c}"></i></span>`
+      : rtBarra(item, s.dates[i], c, s.dates[i] === now ? "hoy" : "", s.dates[i] === now ? "hoy" : `${Routine.DAY_NAME[i]} ${Number(s.dates[i].slice(8))}`, "rt-cell")).join("")}</div>`;
+  } else {
+    const semanal = item.freq === "weekly", date = semanal ? s.dates[0] : s.dates[6] < now ? s.dates[6] : now;
+    nota = n > 1 ? `${n} ${RT_SEGUIDOS[item.freq]}` : semanal ? (s.current ? "Esta semana" : "Esa semana") : capital(Routine.parseDate(date).toLocaleDateString("es", { month: "long" }));
+    barras = rtBarra(item, date, fila.done ? "done" : "pending", "larga", rtFrecuencia(item), "rt-per-toggle");
   }
-  const now = today();
-  const wk = state.routineWeek || Routine.weekKey(now);
-  const s = Routine.weekStats(state.routine, wk, now);
-  const pulse = `
-    <div class="rt-pulse">
-      <p class="rt-pulse-text" aria-live="polite">${s.due ? `${s.done} de ${s.due} cumplido${s.due === 1 ? "" : "s"}` : "Sin datos en esta semana"}</p>
-      ${s.due ? `<div class="bar rt-bar" role="progressbar" aria-label="Cumplimiento de la semana" aria-valuemin="0" aria-valuemax="${s.due}" aria-valuenow="${s.done}"><span style="--p:${s.done / s.due}"></span></div>` : ""}
-    </div>`;
-  const dailySec = s.daily.length ? `
-    <section aria-label="Cada día">
-      <h2 class="rt-week-head">Cada día</h2>
-      <div class="rt-grid" role="table" aria-label="Cumplimiento por día">
-        <div class="rt-grid-head" aria-hidden="true">
-          <div class="rt-letters">${Routine.DAY_SHORT.map((d, i) => `<b class="${s.dates[i] === now ? "today" : ""}">${d}</b>`).join("")}</div>
-        </div>
-        ${s.daily.map((r) => `
-          <div class="rt-grid-row" role="row" data-id="${esc(r.item.id)}">
-            <div class="rt-grid-info">
-              <span class="rt-grid-name">${esc(r.item.text)}</span>
-              <span class="rt-grid-score" aria-label="${r.done} de ${r.due} días">${r.due ? `${r.done}/${r.due}` : "—"}</span>
-            </div>
-            <div class="rt-cells">
-              ${r.cells.map((c, i) => {
-                const active = c === "done" || c === "miss" || c === "pending";
-                const dayNum = Number(s.dates[i].slice(8));
-                const cellKey = `${r.item.id}|${s.dates[i]}`;
-                return active
-                  ? `<button type="button" class="rt-cell-btn ${rtJustChecked.has(cellKey) ? "just-done" : ""}" data-action="rt-cell" data-date="${s.dates[i]}" role="checkbox" aria-checked="${c === "done"}" aria-label="${esc(r.item.text)}, ${Routine.DAY_NAME[i]} ${dayNum}${c === "pending" ? " (hoy)" : ""}" title="${Routine.DAY_NAME[i]}: ${RT_CELL_LABEL[c]}"><i class="c-${c}" aria-hidden="true"></i></button>`
-                  : `<button type="button" class="rt-cell-btn" disabled aria-hidden="true" tabindex="-1"><i class="c-${c}" aria-hidden="true"></i></button>`;
-              }).join("")}
-            </div>
-          </div>`).join("")}
-      </div>
-    </section>` : "";
-  const periodicSec = (label, rows, targetDate) => (rows.length ? `
-    <section class="rt-per-sec" aria-label="${label}">
-      <h2 class="rt-group-head"><span>${label}</span></h2>
-      <ul class="rt-sum-list">${rows.map((r) => {
-        const cellKey = `${r.item.id}|${targetDate}`;
-        const c = r.done ? "done" : "pending";
-        return `
-          <li class="${r.done ? "ok" : ""}" data-id="${esc(r.item.id)}">
-            <span class="rt-per-name">${esc(r.item.text)}</span>
-            <button type="button" class="rt-cell-btn rt-per-btn ${rtJustChecked.has(cellKey) ? "just-done" : ""}" data-action="rt-per-toggle" data-date="${targetDate}" role="checkbox" aria-checked="${r.done}" aria-label="${esc(r.item.text)}${r.done ? ", hecho" : ", pendiente"}" ${s.started ? "" : "disabled"}>
-              <i class="c-${c}" aria-hidden="true"></i>
-            </button>
-          </li>`;
-      }).join("")}</ul>
-    </section>` : "");
-  const weeklyDate = s.dates[0];
-  const monthlyDate = s.dates[6] < now ? s.dates[6] : now;
-  const reviewBox = s.review ? `
-    <section class="card rt-review" aria-label="Comentario de la semana">
-      <h2 class="rt-review-head">Comentario de la semana</h2>
-      <p class="rt-review-text">${esc(s.review.text)}</p>
-      ${s.review.by ? `<p class="rt-review-by">— ${esc(s.review.by)}</p>` : ""}
-    </section>` : "";
-  return `
-    <div class="rt-weeknav">
-      <button type="button" class="icon-btn" data-action="rt-week-prev" aria-label="Semana anterior">${RT_ICONS.prev}</button>
-      <p class="rt-week-title" aria-live="polite"><span id="routine-week-label">${esc(s.label)}</span><span class="rt-week-sub">${s.current ? "Esta semana" : esc(s.week)}</span></p>
-      <button type="button" class="icon-btn" data-action="rt-week-next" aria-label="Semana siguiente" ${s.current ? "disabled" : ""}>${RT_ICONS.next}</button>
+  const toca = s.current && (item.freq !== "daily" ? fila.done : fila.cells[s.dates.indexOf(now)] === "na" ? null : fila.cells[s.dates.indexOf(now)] === "done"); // se puede deslizar para marcar hoy
+  return `<section class="pauta" data-id="${esc(item.id)}" data-freq="${item.freq}"${s.current && toca !== null ? ` data-hecho="${toca}"` : ""}><header><h2>${esc(item.text)}</h2><small>${nota}</small></header>${barras}</section>`;
+}
+const rtDias = (dates, now) => `<div class="siete dias" aria-hidden="true">${dates.map((d, i) => `<span${d === now ? " data-hoy" : ""}>${rtDia(i)}</span>`).join("")}</div>`;
+const rtFranja = (dates, now) => (dates.includes(now) ? `<div class="franja" style="--hoy:${dates.indexOf(now)}" aria-hidden="true"></div>` : "");
+const rtBoton = (action, label, cls = "") => `<button type="button" class="accion ${cls}" data-action="${action}">${label}</button>`;
+
+function rtVaciaHTML(now) {
+  const dates = Routine.weekDates(Routine.weekKey(now));
+  return `<div class="rutina vacia">
+    <div class="tablero">${rtFranja(dates, now)}${rtDias(dates, now)}
+      <section class="pauta"><header><h2>Tu primer hábito</h2></header><div class="siete">${dates.map((d) => d === now ? `<button type="button" class="tecla hoy" data-action="rt-add" aria-label="Escribir tu primer hábito"><i class="c-pending"></i></button>` : `<span class="future"><i class="c-future"></i></span>`).join("")}</div></section>
     </div>
-    ${pulse}
-    <div class="rt-week-sections">
-      ${dailySec}
-      ${periodicSec("Cada semana", s.weekly, weeklyDate)}
-      ${periodicSec("Cada mes", s.monthly, monthlyDate)}
-      ${reviewBox}
-    </div>`;
+    <div class="para-empezar"><p>Escribe cada cuánto y qué. Toca un ejemplo</p>${["cada día leer", "de lunes a viernes caminar", "cada domingo llamar a la familia"].map((x) => `<button type="button" data-action="rt-ejemplo">${x}</button>`).join("")}</div>
+  </div>`;
+}
+function rtSemanaHTML(now) {
+  const s = Routine.weekStats(state.routine, state.routineWeek || Routine.weekKey(now), now), pc = PC.matches;
+  const diarios = s.daily.filter((r) => s.current || r.cells.some((c) => c !== "na")); // en una semana vieja, solo los que ya existían
+  const filas = [...diarios, ...s.weekly, ...s.monthly], faltan = rtFaltan(now);
+  const paseo = `<div class="paseo"><button type="button" data-action="rt-week-prev" aria-label="Semana anterior">${RT_ICONS.prev}</button><span id="routine-week-label" aria-live="polite">${rtRango(s.dates)}</span><button type="button" data-action="rt-week-next" aria-label="Semana siguiente" ${s.current ? "disabled" : ""}>${RT_ICONS.next}</button>${pc ? "" : rtBoton("rt-edit", "Editar")}</div>`;
+  const tablero = `<div class="tablero">${rtFranja(s.dates, now)}${rtDias(s.dates, now)}${filas.map((r) => rtPauta(r.item, s, now, r)).join("") || `<p class="sin-datos">Esa semana aún no tenías hábitos.</p>`}</div>`;
+  const comentario = s.review ? `<section class="comentario" aria-label="Comentario de la semana"><h3>Comentario de la semana</h3><p>${esc(s.review.text)}</p>${s.review.by ? `<small>${esc(s.review.by)}</small>` : ""}</section>`
+    : pc && s.current && syncLinked() ? `<p class="espera">El comentario de la semana llega el domingo ${Number(s.dates[6].slice(8))}.</p>` : "";
+  const botones = faltan.map((it) => `<button type="button" class="accion" data-action="rt-toggle" data-id="${esc(it.id)}" aria-label="Marcar ${esc(it.text)}">${esc(it.text)}</button>`).join("");
+  const titulo = faltan.length ? "Falta hoy" : Routine.today(state.routine, now).daily.length ? "Hoy está completo" : "Hoy no toca nada";
+  return `<div class="rutina" style="--n:${filas.length || 1}">${pc
+    ? `${tablero}<aside class="rt-lado">${paseo}<div class="falta-hoy"><span>${titulo}</span>${botones}</div>${comentario}<footer>${rtBoton("rt-add", "Añadir hábito")}${rtBoton("rt-edit", "Editar hábitos")}</footer></aside>`
+    : `${paseo}${tablero}${comentario}<div class="zona falta-hoy"><span>${titulo}</span>${botones}</div>`}</div>`;
+}
+function rtEditarHTML() {
+  const d = routineDraft, fila = (it) => {
+    if (d && d.id === it.id) return `<li data-id="${esc(it.id)}" class="abierto">${rtFormaHTML(d)}</li>`;
+    const g = Routine.items(state.routine, it.freq), i = g.indexOf(it), flecha = (dir, no) => `<button type="button" class="flecha" data-action="rt-${dir}" aria-label="${dir === "up" ? "Subir" : "Bajar"} ${esc(it.text)}" ${no ? "disabled" : ""}>${RT_ICONS[dir]}</button>`;
+    return `<li data-id="${esc(it.id)}" data-freq="${it.freq}"><button type="button" class="nombre" data-action="rt-item-edit"><strong>${esc(it.text)}</strong><small>${rtFrecuencia(it)}</small></button>${flecha("up", !i)}${flecha("down", i === g.length - 1)}</li>`;
+  };
+  const pie = `${rtBoton("rt-add", "Añadir hábito")}${rtBoton("rt-edit", "Listo")}`;
+  return `<div class="rutina editando"><ul class="orden">${Routine.FREQS.flatMap((f) => Routine.items(state.routine, f)).map(fila).join("")}${d && !d.id ? `<li class="abierto">${rtFormaHTML(d)}</li>` : ""}</ul>${PC.matches ? `<aside class="rt-lado"><footer>${pie}</footer></aside>` : `<div class="zona">${pie}</div>`}</div>`;
 }
 
 function renderRoutine() {
-  $$("#routine-view button").forEach((b) => {
-    const on = b.dataset.view === state.routineView;
-    b.classList.toggle("active", on);
-    b.setAttribute("aria-selected", String(on));
-  });
-  $("#routine-body").innerHTML = state.routineView === "week" ? routineWeekHTML() : routineTodayHTML();
-  renderHeaderActions();
+  if (state.tab !== "routine") return;
+  const now = today(), all = Routine.items(state.routine), editando = state.routineEdit && (all.length || routineDraft);
+  const s = Routine.weekStats(state.routine, state.routineWeek || Routine.weekKey(now), now), hoy = Routine.today(state.routine, now).daily, n = hoy.filter((r) => r.done).length;
+  $("#page-title").textContent = editando ? (routineDraft && !routineDraft.id && !all.length ? "Primer hábito" : "Editar rutina") : !all.length ? "Sin hábitos" : hoy.length ? `${n} de ${hoy.length} hoy` : "Hoy no toca nada";
+  $("#page-sub").textContent = editando ? (all.length ? `${all.length} ${all.length === 1 ? "hábito" : "hábitos"}` : "") : !all.length ? "todavía" : s.due ? `${s.done} de ${s.due} ${s.current ? "esta" : "esa"} semana` : s.current ? "Nada marcado esta semana" : "Sin datos esa semana";
+  $("#routine-body").innerHTML = editando ? rtEditarHTML() : all.length ? rtSemanaHTML(now) : rtVaciaHTML(now);
 }
+PC.addEventListener("change", () => renderRoutine());
 
-$("#routine-view").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-view]");
-  if (!b) return;
-  state.routineView = b.dataset.view;
-  state.routineEdit = false;
-  state.routineWeek = null;
+/* Añadir o editar un hábito: el formulario se abre en su renglón */
+let routineDraft = null; // { id, text, freq, days:[…], volver }
+
+function rtFormaHTML(d) {
+  const elegir = (attr, v, on, label, extra = "") => `<button type="button" data-${attr}="${v}" ${extra} class="${on ? "active" : ""}"><span>${label}</span></button>`;
+  return `<div class="forma-habito">
+    <label for="rt-text">¿Qué quieres hacer?</label>
+    <input id="rt-text" maxlength="${Routine.MAX_TEXT}" autocomplete="off" placeholder="Leer" value="${esc(d.text)}">
+    <h3>¿Cada cuánto?</h3>
+    <div class="seg" id="rt-freq" role="radiogroup" aria-label="Frecuencia">${Routine.FREQS.map((f) => elegir("freq", f, d.freq === f, Routine.FREQ_LABEL[f], `role="radio" aria-checked="${d.freq === f}"`)).join("")}</div>
+    ${d.freq === "daily" ? `<h3>¿Qué días?</h3><div class="que-dias seg" id="rt-days" role="group" aria-label="Días de la semana">${Routine.DAY_NAME.map((x, i) => { const on = !d.days.length || d.days.includes(i + 1); return elegir("day", i + 1, on, rtDia(i), `aria-pressed="${on}" aria-label="${x}"`); }).join("")}</div>` : ""}
+    <p id="rt-error" class="rem-error" role="alert"></p>
+    <div class="cierre">${d.id ? rtBoton("rt-delete", "Eliminar hábito", "quieta") : rtBoton("rt-cancel", "Cancelar", "quieta")}${rtBoton("rt-save", "Guardar")}</div>
+  </div>`;
+}
+function openHabit(item) { // null = uno nuevo
+  if (!saveHabit()) return;
+  const volver = !(state.routineEdit && Routine.items(state.routine).length);
+  routineDraft = item ? { id: item.id, text: item.text, freq: item.freq, days: [...item.days], volver } : { id: null, text: "", freq: "daily", days: [], volver };
+  state.routineEdit = true;
   renderRoutine();
-});
-
-/* Hoja para añadir o editar un pendiente de la rutina */
-let routineDraft = null; // { id, text, freq, days:[…] }
-
-function renderRoutineSheet() {
-  const d = routineDraft;
-  $("#routine-sheet-title").textContent = d.id ? "Editar pendiente" : "Nuevo pendiente";
-  const text = $("#rt-text") ? $("#rt-text").value : d.text;
-  $("#routine-sheet-body").innerHTML = `
-    <label class="setting-label" for="rt-text">¿Qué quieres hacer?</label>
-    <input id="rt-text" class="field" maxlength="${Routine.MAX_TEXT}" autocomplete="off" placeholder="Hacer el resumen del libro" value="${esc(text)}">
-    <p class="setting-label mt-3">¿Cada cuánto?</p>
-    <div class="seg" id="rt-freq" role="radiogroup" aria-label="Frecuencia">
-      ${Routine.FREQS.map((f) => `<button data-freq="${f}" class="${d.freq === f ? "active" : ""}" role="radio" aria-checked="${d.freq === f}">${Routine.FREQ_LABEL[f]}</button>`).join("")}
-    </div>
-    ${d.freq === "daily" ? `
-      <p class="setting-label mt-3">¿Qué días? <span class="muted">(${d.days.length ? esc(Routine.describeDays({ freq: "daily", days: d.days })) : "todos los días"})</span></p>
-      <div class="rt-days" id="rt-days" role="group" aria-label="Días de la semana">
-        ${Routine.DAY_SHORT.map((s, i) => `<button data-day="${i + 1}" class="${!d.days.length || d.days.includes(i + 1) ? "active" : ""}" aria-pressed="${!d.days.length || d.days.includes(i + 1)}" aria-label="${Routine.DAY_NAME[i]}">${s}</button>`).join("")}
-      </div>` : ""}
-    <p id="rt-error" class="rem-error mt-2 text-xs" role="alert"></p>
-    <button class="btn-primary mt-3 w-full py-3" data-action="rt-save">Guardar</button>
-    ${d.id ? `<button class="btn-danger-soft mt-2 w-full py-3" data-action="rt-delete">Eliminar</button>` : ""}`;
-}
-
-function openRoutineSheet(item) {
-  routineDraft = item
-    ? { id: item.id, text: item.text, freq: item.freq, days: [...item.days] }
-    : { id: null, text: "", freq: "daily", days: [] };
-  $("#routine-sheet-body").innerHTML = "";
-  renderRoutineSheet();
-  openSheet("#routine-sheet");
+  $(".forma-habito")?.scrollIntoView({ block: "nearest" });
   if (!item) $("#rt-text").focus();
 }
-const closeRoutineSheet = () => { closeSheet("#routine-sheet"); routineDraft = null; };
-$("#routine-sheet-close").addEventListener("click", closeRoutineSheet);
-$("#routine-sheet").addEventListener("click", (e) => {
-  if (e.target === $("#routine-sheet")) return closeRoutineSheet();
+/* Guarda lo que haya abierto. Devuelve false si falta el nombre de un hábito que ya existe */
+function saveHabit(pedido = false) {
   const d = routineDraft;
-  if (!d) return;
-  const freq = e.target.closest("[data-freq]"), day = e.target.closest("[data-day]"), act = e.target.closest("[data-action]");
-  if (freq) { d.freq = freq.dataset.freq; renderRoutineSheet(); return; }
-  if (day) { // sin días marcados = todos; al tocar uno se pasa a elegir días concretos
-    const n = Number(day.dataset.day);
-    const set = new Set(d.days.length ? d.days : [1, 2, 3, 4, 5, 6, 7]);
+  if (!d) return true;
+  if (d.id || d.text.trim() || pedido) {
+    const data = { text: d.text, freq: d.freq, days: d.freq === "daily" ? d.days : [] };
+    const ok = d.id ? Routine.updateItem(state.routine, d.id, data) : Routine.addItem(state.routine, data, Date.now(), uid());
+    if (!ok) { $("#rt-error").textContent = "Escribe qué quieres hacer."; $("#rt-text").focus(); return false; }
+    commitRoutine();
+  }
+  closeHabit();
+  return true;
+}
+function closeHabit() {
+  if (routineDraft?.volver) state.routineEdit = false;
+  routineDraft = null;
+}
+function leaveRoutine() { // al salir de la pestaña se guarda lo escrito
+  if (routineDraft && !saveHabit()) closeHabit();
+  state.routineEdit = false;
+  state.routineWeek = null;
+}
+$("#routine-body").addEventListener("input", (e) => { if (e.target.id === "rt-text" && routineDraft) routineDraft.text = e.target.value; });
+$("#routine-body").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.id === "rt-text") { e.preventDefault(); if (saveHabit(true)) renderRoutine(); }
+  if (e.key === "Escape" && routineDraft) { closeHabit(); renderRoutine(); }
+});
+$("#routine-body").addEventListener("click", (e) => {
+  const d = routineDraft, freq = e.target.closest("[data-freq]:is(button)"), day = e.target.closest("[data-day]");
+  if (!d || (!freq && !day)) return;
+  if (freq) d.freq = freq.dataset.freq;
+  else { // sin días marcados = todos; al tocar uno se pasa a elegir días concretos
+    const n = Number(day.dataset.day), set = new Set(d.days.length ? d.days : [1, 2, 3, 4, 5, 6, 7]);
     if (set.has(n)) set.delete(n); else set.add(n);
     if (!set.size) return; // al menos un día
     d.days = Routine.cleanDays([...set]);
-    renderRoutineSheet();
-    return;
   }
-  if (!act) return;
-  if (act.dataset.action === "rt-save") {
-    const data = { text: $("#rt-text").value, freq: d.freq, days: d.freq === "daily" ? d.days : [] };
-    const ok = d.id ? Routine.updateItem(state.routine, d.id, data) : Routine.addItem(state.routine, data, Date.now(), uid());
-    if (!ok) { $("#rt-error").textContent = "Escribe qué quieres hacer."; return; }
-    commitRoutine();
-    closeRoutineSheet();
-    renderRoutine();
-  } else if (act.dataset.action === "rt-delete") {
-    const item = state.routine.find((r) => r.id === d.id);
-    askConfirm(`¿Eliminar «${item ? item.text : ""}» de tu rutina?`).then((yes) => {
-      if (!yes) return;
-      Routine.removeItem(state.routine, d.id);
-      commitRoutine();
-      closeRoutineSheet();
-      renderRoutine();
-    });
-  }
-});
-$("#routine-sheet").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && e.target.id === "rt-text") { e.preventDefault(); $("#routine-sheet [data-action=rt-save]").click(); }
-});
-
-/* Reordenar arrastrando el asa en modo edición */
-let rtDrag = null;
-$("#routine-body").addEventListener("pointerdown", (e) => {
-  const grab = e.target.closest("[data-action='rt-grab']");
-  if (!grab || e.button) return;
-  const li = grab.closest(".rt-item.editing[data-id]");
-  if (!li) return;
-  e.preventDefault();
-  try { grab.setPointerCapture(e.pointerId); } catch { /* sin captura */ }
-  rtDrag = { grab, li, id: li.dataset.id, y0: e.clientY, dy: 0, pid: e.pointerId };
-  li.style.zIndex = "2";
-  li.style.transition = "none";
-});
-document.addEventListener("pointermove", (e) => {
-  if (!rtDrag || e.pointerId !== rtDrag.pid) return;
-  rtDrag.dy = e.clientY - rtDrag.y0;
-  rtDrag.li.style.transform = `translateY(${rtDrag.dy}px)`;
-});
-function endRtDrag(e) {
-  if (!rtDrag || e.pointerId !== rtDrag.pid) return;
-  const { li, id, dy } = rtDrag;
-  rtDrag = null;
-  const rowH = li.offsetHeight || 52;
-  const shift = e.type === "pointercancel" ? 0 : Math.round(dy / rowH);
-  li.style.transform = ""; li.style.transition = ""; li.style.zIndex = "";
-  if (!shift) return;
-  const dir = shift > 0 ? 1 : -1;
-  let moved = false;
-  for (let k = 0; k < Math.abs(shift); k++) {
-    if (Routine.moveItem(state.routine, id, dir)) moved = true;
-  }
-  if (moved) { commitRoutine(); renderRoutine(); }
-}
-document.addEventListener("pointerup", endRtDrag);
-document.addEventListener("pointercancel", endRtDrag);
-$("#routine-body").addEventListener("keydown", (e) => {
-  const grab = e.target.closest("[data-action='rt-grab']");
-  if (!grab || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
-  const li = grab.closest(".rt-item.editing[data-id]");
-  if (!li) return;
-  e.preventDefault();
-  const id = li.dataset.id;
-  if (Routine.moveItem(state.routine, id, e.key === "ArrowUp" ? -1 : 1)) {
-    commitRoutine();
-    renderRoutine();
-    $(`#routine-body .rt-item[data-id="${CSS.escape(id)}"] .rt-grab`)?.focus();
-  }
+  const foco = freq ? `[data-freq="${d.freq}"]:is(button)` : `[data-day="${day.dataset.day}"]`;
+  renderRoutine();
+  $(`#routine-body ${foco}`)?.focus({ preventScroll: true });
 });
 
 $("#routine-body").addEventListener("click", (e) => {
@@ -2787,41 +2658,33 @@ $("#routine-body").addEventListener("click", (e) => {
   const item = li && state.routine.find((r) => r.id === li.dataset.id && r.kind === "item");
   const now = today();
   switch (btn.dataset.action) {
-    case "rt-toggle": // un toque marca o desmarca
-      if (!item) break;
-      if (Routine.toggle(state.routine, item, now, Date.now())) {
-        markRoutineJustChecked(item.id);
-        if (state.settings.estilo === "vivo" && navigator.vibrate) navigator.vibrate(8);
+    case "rt-toggle": case "rt-cell": case "rt-per-toggle": { // un toque marca o desmarca, hoy o un día que se olvidó
+      const date = btn.dataset.date || now;
+      if (!item || date > now) break;
+      if (Routine.toggle(state.routine, item, date, Date.now())) {
+        markRoutineJustChecked(`${item.id}|${date}`);
       }
       commitRoutine();
       renderRoutine();
+      $(`#routine-body .pauta[data-id="${CSS.escape(item.id)}"] [data-date="${date}"]`)?.focus({ preventScroll: true });
       break;
-    case "rt-cell": // corregir un día de la semana que se olvidó marcar
-      if (!item || !btn.dataset.date || btn.dataset.date > now) break;
-      if (Routine.toggle(state.routine, item, btn.dataset.date, Date.now())) {
-        markRoutineJustChecked(`${item.id}|${btn.dataset.date}`);
-        if (state.settings.estilo === "vivo" && navigator.vibrate) navigator.vibrate(8);
-      }
-      commitRoutine();
+    }
+    case "rt-edit":
+      if (!saveHabit()) break;
+      state.routineEdit = !state.routineEdit;
       renderRoutine();
+      window.scrollTo(0, 0);
       break;
-    case "rt-per-toggle":
-      if (!item || !btn.dataset.date) break;
-      if (Routine.toggle(state.routine, item, btn.dataset.date, Date.now())) {
-        markRoutineJustChecked(`${item.id}|${btn.dataset.date}`);
-        if (state.settings.estilo === "vivo" && navigator.vibrate) navigator.vibrate(8);
-      }
-      commitRoutine();
-      renderRoutine();
-      break;
-    case "rt-edit": state.routineEdit = !state.routineEdit; renderRoutine(); break;
-    case "rt-open-week": state.routineView = "week"; state.routineWeek = null; renderRoutine(); window.scrollTo(0, 0); break;
-    case "rt-add": openRoutineSheet(null); break;
-    case "rt-item-edit": if (item) openRoutineSheet(item); break;
-    case "rt-item-del": {
+    case "rt-add": openHabit(null); break;
+    case "rt-item-edit": if (item) openHabit(item); break;
+    case "rt-ejemplo": QuickCapture.open(btn.textContent); break;
+    case "rt-save": if (saveHabit(true)) renderRoutine(); break;
+    case "rt-cancel": closeHabit(); renderRoutine(); break;
+    case "rt-delete": {
       if (!item) break;
       const before = clone(state.routine);
       Routine.removeItem(state.routine, item.id);
+      closeHabit();
       commitRoutine();
       renderRoutine();
       showUndo("Hábito borrado", () => {
@@ -2831,9 +2694,15 @@ $("#routine-body").addEventListener("click", (e) => {
       });
       break;
     }
-    case "rt-up": case "rt-down":
-      if (item && Routine.moveItem(state.routine, item.id, btn.dataset.action === "rt-up" ? -1 : 1)) { commitRoutine(); renderRoutine(); }
+    case "rt-up": case "rt-down": {
+      const action = btn.dataset.action;
+      if (!item || !Routine.moveItem(state.routine, item.id, action === "rt-up" ? -1 : 1)) break;
+      commitRoutine();
+      renderRoutine();
+      const botones = $$(`#routine-body li[data-id="${CSS.escape(item.id)}"] .flecha:not(:disabled)`);
+      (botones.find((b) => b.dataset.action === action) || botones[0])?.focus({ preventScroll: true });
       break;
+    }
     case "rt-week-prev": case "rt-week-next":
       state.routineWeek = Routine.shiftWeek(state.routineWeek || Routine.weekKey(now), btn.dataset.action === "rt-week-prev" ? -1 : 1);
       if (state.routineWeek >= Routine.weekKey(now)) state.routineWeek = null;
@@ -2845,273 +2714,193 @@ $("#routine-body").addEventListener("click", (e) => {
 /* ---------- Trabajo: oportunidades e ingresos ----------
    La lógica está en work.js. Se guardan y sincronizan por el mismo canal que la rutina (commitRoutine). */
 let workDraft = null;      // oportunidad o ingreso que se está añadiendo o editando
-let workStatusId = null;   // oportunidad cuyo estado se está cambiando
+const WORK_EXT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`;
+const WK_TOPE = 14; // días que muestra la cinta
+const WK_PASOS = ["review", "applied", "replied"];
+const WK_SIGUE = { review: ["applied", "Ya apliqué"], applied: ["replied", "Me respondieron"] };
+const wkCorre = (o) => !!o.closes && (o.status === "review" || o.status === "applied"); // si ya respondieron, el cierre no importa
+const wkFecha = (iso, opts) => Routine.parseDate(iso).toLocaleDateString("es", opts).replace(".", "");
+const wkDias = (o, now) => Work.daysLeft(o.closes, now);
 
-const WORK_MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-const WORK_EXT_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>`;
-function shortDate(iso) {
-  const [, m, d] = String(iso).split("-").map(Number);
-  return `${d} ${WORK_MONTHS[m - 1]}`;
+function wkCierre(o, now, prox) {
+  if (!wkCorre(o) || o === prox) return "";
+  const n = wkDias(o, now), largo = wkFecha(o.closes, { day: "numeric", month: "long" });
+  if (n < 0) return `<span class="etiqueta wk-close late">Cerró ${n === -1 ? "ayer" : `el ${wkFecha(o.closes, { day: "numeric", month: "short" })}`}</span>`;
+  return `<small class="wk-close">${n === 0 ? "Cierra hoy" : n === 1 ? "Cierra mañana" : `Cierra el ${n < WK_TOPE ? `${wkFecha(o.closes, { weekday: "long" })} ${wkFecha(o.closes, { day: "numeric" })}` : largo}`}</small>`;
 }
-function mondayKey(iso) {
-  const [y, m, d] = String(iso).split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
-  return dateStr(dt);
+const wkNombre = (o, now, prox) => `<button type="button" class="nombre" data-action="wk-edit"><strong class="wk-title">${esc(o.title)}</strong>${wkCierre(o, now, prox)}</button>`;
+const wkEnlace = (o) => (o.url ? `<a class="wk-link" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir oferta: ${esc(o.title)}">${WORK_EXT_ICON}</a>` : "");
+function wkOrigen(o) {
+  const t = [o.source, o.note ? o.note.replace(/\s*\n+\s*/g, " · ") : ""].filter(Boolean).join(" · ");
+  return t ? `<p class="wk-src">${esc(t)}</p>` : "";
 }
-function shiftDateKey(iso, n) {
-  const [y, m, d] = String(iso).split("-").map(Number);
-  const dt = new Date(y, m - 1, d);
-  dt.setDate(dt.getDate() + n);
-  return dateStr(dt);
+const wkLi = (o, cls, dentro) => `<li class="wk-card s-${o.status} ${cls}" data-id="${esc(o.id)}">${dentro}</li>`;
+/* La que cierra primero enseña los tres pasos; las demás, una línea con hasta dónde van */
+const wkVia = (o) => `<div class="via" role="group" aria-label="Estado de ${esc(o.title)}">${WK_PASOS.map((s, i) => `<button type="button" data-action="wk-paso" data-status="${s}" aria-pressed="${s === o.status}"${i <= WK_PASOS.indexOf(o.status) ? ' class="va"' : ""}>${Work.STATUS_LABEL[s]}</button>`).join("")}</div>`;
+const wkAvance = (o) => `<button type="button" class="avance" data-action="wk-edit" aria-label="${esc(o.title)}: ${Work.STATUS_LABEL[o.status].toLowerCase()}. Cambiar">${Work.STATUS_LABEL[o.status]}<i style="--v:${WK_PASOS.indexOf(o.status) + 1}"></i></button>`;
+
+/* De hoy a catorce días: lo que falta se ve, no se calcula */
+function wkCinta(rows, prox, now) {
+  if (!prox) return "";
+  const cierran = rows.filter(wkCorre).map((o) => wkDias(o, now));
+  return `<div class="cinta" style="--n:${wkDias(prox, now)}" role="img" aria-label="${esc(prox.title)} cierra el ${wkFecha(prox.closes, { weekday: "long", day: "numeric" })}"><i></i>${Array.from({ length: WK_TOPE + 1 }, (_, i) => Routine.addDays(now, i)).map((f, i) => `<span${i === 0 ? " data-hoy" : ""}${cierran.includes(i) ? " data-cierra" : ""}><b>${Number(f.slice(8))}</b><small>${i === 0 ? "hoy" : wkFecha(f, { weekday: "short" })}</small></span>`).join("")}</div>`;
 }
 
-function oppRowHTML(o, now) {
-  const info = Work.closeInfo(o, now);
-  let closeTxt = "", closeLvl = "";
-  if (info) {
-    closeTxt = info.days < 0 ? `Cerrada · ${shortDate(o.closes)}`
-      : info.days > 7 ? `Cierra ${shortDate(o.closes)}`
-      : info.text;
-    closeLvl = (o.status === "discarded" || o.status === "replied") ? "" : info.level;
-  }
-  const noteLine = o.note ? o.note.replace(/\s*\n+\s*/g, " · ") : "";
-  const sub = [o.source, noteLine].filter(Boolean).join(" · ");
-  const metaAria = [o.title, closeTxt, sub].filter(Boolean).join(". ") + ". Editar";
-  return `
-    <li class="wk-card s-${o.status}" data-id="${esc(o.id)}">
-      <div class="wk-row-inner">
-        <button type="button" class="wk-row-btn" data-action="wk-edit" aria-label="${esc(metaAria)}">
-          <span class="wk-title">${esc(o.title)}</span>
-          ${closeTxt ? `<span class="wk-close ${closeLvl}">${esc(closeTxt)}</span>` : ""}
-          ${sub ? `<span class="wk-src">${esc(sub)}</span>` : ""}
-        </button>
-        ${o.url ? `<a class="icon-btn wk-link" href="${esc(o.url)}" target="_blank" rel="noopener noreferrer" aria-label="Abrir oferta: ${esc(o.title)}">${WORK_EXT_ICON}</a>` : ""}
-      </div>
-    </li>`;
+function wkCuentas(month, t, conSuma, pc) {
+  const cur = today().slice(0, 7), nombre = wkMes(month), split = Work.TYPES.filter((k) => t.byType[k] > 0);
+  const suma = t.count && conSuma ? `<strong class="suma" id="inc-total">${Work.money(t.total)}</strong>` : "";
+  const tipos = split.length > 1 ? `<small class="tipos" id="inc-split">${split.map((k) => `${Work.TYPE_LABEL[k]} ${Work.money(t.byType[k])}`).join(", ")}</small>` : "";
+  const filas = Work.incomes(state.work, month).sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt);
+  return `<section class="cuentas" aria-label="Ingresos">
+    <header><div class="paseo"><button type="button" data-action="inc-prev" aria-label="Mes anterior">${RT_ICONS.prev}</button><h2 id="inc-month" aria-live="polite">${nombre}</h2><button type="button" data-action="inc-next" aria-label="Mes siguiente" ${month >= cur ? "disabled" : ""}>${RT_ICONS.next}</button></div>${pc ? rtBoton("inc-add", "Añadir ingreso") : suma}</header>
+    <ul class="libro">${filas.map((r) => `<li><button type="button" class="inc-row" data-action="inc-edit" data-id="${esc(r.id)}" aria-label="${esc(`${r.client}, ${wkFecha(r.date, { day: "numeric", month: "long" })}, ${Work.TYPE_LABEL[r.type]}, ${Work.money(r.amount)}. Editar`)}"><span>${Number(r.date.slice(8))}</span><span class="inc-client">${esc(r.client)}</span><span class="inc-amount">${Work.money(r.amount).slice(2)}</span></button></li>`).join("") || `<li class="nada">No hay ingresos en ${nombre.toLowerCase()}</li>`}</ul>
+    ${pc && suma ? `<p class="gran-suma">${suma}${tipos}</p>` : tipos}</section>`;
 }
+const wkMes = (month) => { const [mes, y] = Work.monthLabel(month).split(" "); return y === today().slice(0, 4) ? mes : `${mes} de ${y}`; };
 
 function renderWork() {
-  const views = `
-    <div class="tab-rail" id="work-view" role="tablist" aria-label="Qué ver en Trabajo">
-      <button type="button" data-view="opps" class="${state.workView === "opps" ? "active" : ""}" role="tab" aria-selected="${state.workView === "opps"}"><span>Oportunidades</span></button>
-      <button type="button" data-view="income" class="${state.workView === "income" ? "active" : ""}" role="tab" aria-selected="${state.workView === "income"}"><span>Ingresos</span></button>
-    </div>`;
-  if (state.workView === "income") { renderIncome(views); renderHeaderActions(); return; }
-  const now = today(), c = Work.counts(state.work);
-  const allRows = Work.opps(state.work, { all: true });
-  const groupKeys = state.workAll ? Work.STATUSES : ["review", "applied", "replied"];
-  const groupsHtml = groupKeys.map((st) => {
-    const items = allRows.filter((o) => o.status === st);
-    if (!items.length) return "";
-    const lbl = st === "discarded" ? "Descartadas" : Work.STATUS_LABEL[st];
-    return `
-      <section class="wk-group" data-status="${st}" aria-label="${lbl}, ${items.length}">
-        <h2 class="wk-group-head"><span>${lbl}</span><span class="count">${items.length}</span></h2>
-        <ul class="wk-list">${items.map((o) => oppRowHTML(o, now)).join("")}</ul>
-      </section>`;
-  }).join("");
-  const activeCount = c.review + c.applied + c.replied;
-  const discBar = c.discarded ? `
-    <div class="wk-disc-bar">
-      <button type="button" class="wk-disc-btn" data-action="wk-toggle-disc" aria-expanded="${state.workAll}">${state.workAll ? `Ocultar descartadas (${c.discarded})` : `Ver descartadas (${c.discarded})`}</button>
-    </div>` : "";
-  const emptyHtml = !c.total
-    ? `<p class="wk-empty"><span>Aún no hay oportunidades.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="wk-add-link">Añadir oportunidad</button></p>`
-    : (!activeCount && !state.workAll ? `<p class="wk-empty"><span>No hay oportunidades activas.</span></p>` : "");
-  $("#work-body").innerHTML = `${views}
-    ${c.total ? `<p id="work-count" aria-hidden="true">${c.review} por revisar · ${c.applied} aplicada${c.applied === 1 ? "" : "s"} · ${c.replied} con respuesta</p>` : ""}
-    ${groupsHtml ? `<div class="wk-groups">${groupsHtml}${discBar}</div>` : `${emptyHtml}${discBar}`}`;
-  renderHeaderActions();
+  if (state.tab !== "work") return;
+  const now = today(), pc = PC.matches, todas = Work.opps(state.work, { all: true }), rows = todas.filter((o) => o.status !== "discarded"), fuera = todas.filter((o) => o.status === "discarded");
+  const prox = rows.find((o) => wkCorre(o) && wkDias(o, now) >= 0 && wkDias(o, now) <= WK_TOPE), n = prox && wkDias(prox, now);
+  const month = state.incMonth || now.slice(0, 7), t = Work.monthTotal(state.work, month), mes = wkMes(month).toLowerCase();
+  const [a, b] = prox ? (n ? [cuantas(n, "día", "días"), "para el próximo cierre"] : ["Cierra hoy", prox.title])
+    : rows.length ? [cuantas(rows.length, "oportunidad", "oportunidades"), "sin cierre cercano"]
+    : t.count ? [Work.money(t.total), `en ${mes}`] : ["Sin ofertas", `ni ingresos ${state.incMonth ? `en ${mes}` : "este mes"}`];
+  $("#page-title").textContent = a;
+  $("#page-sub").textContent = b;
+
+  const ofertas = !rows.length ? `<div class="para-empezar"><p>Pega el enlace o toca un ejemplo</p>${["oferta corrector cierra el 5 de enero", "vacante de traductor", "cobré 50 mil a Ana"].map((x) => `<button type="button" data-action="ejemplo">${x}</button>`).join("")}</div>`
+    : pc ? `<div class="columnas">${WK_PASOS.map((s) => `<section data-status="${s}" aria-label="${Work.STATUS_LABEL[s]}"><header><h2>${Work.STATUS_LABEL[s]}</h2>${s === "review" ? rtBoton("wk-add", "Añadir") : ""}</header><ul>${rows.filter((o) => o.status === s).map((o) => wkLi(o, "", `${wkNombre(o, now, prox)}${wkOrigen(o)}<div class="pasar">${WK_SIGUE[s] ? `<button type="button" class="accion" data-action="wk-paso" data-status="${WK_SIGUE[s][0]}">${WK_SIGUE[s][1]}</button>` : ""}${wkEnlace(o)}</div>`)).join("")}</ul></section>`).join("")}</div>`
+    : `<ul class="ofertas">${rows.map((o) => (o === (prox || rows[0]) ? wkLi(o, "proxima", `<div class="cabeza">${wkNombre(o, now, prox)}${wkEnlace(o)}</div>${wkOrigen(o)}${wkVia(o)}`) : wkLi(o, "otra", `${wkNombre(o, now, prox)}${wkEnlace(o)}${wkAvance(o)}`))).join("")}</ul>`;
+  const descartadas = fuera.length ? `<div class="descartadas"><button type="button" class="accion quieta" data-action="wk-toggle-disc" aria-expanded="${state.workAll}">${state.workAll ? "Ocultar" : "Ver"} descartadas (${fuera.length})</button>${state.workAll ? `<ul>${fuera.map((o) => wkLi(o, "", `${wkNombre(o, now)}<button type="button" class="accion" data-action="wk-paso" data-status="review">Recuperar</button>`)).join("")}</ul>` : ""}</div>` : "";
+  $("#work-body").innerHTML = `<div class="trabajo${rows.length ? "" : " sin-ofertas"}"><div class="arriba">${wkCinta(rows, prox, now)}${ofertas}${descartadas}</div>${wkCuentas(month, t, rows.length > 0, pc)}${pc ? "" : `<div class="zona cierre">${rtBoton("wk-add", "Añadir oportunidad")}${rtBoton("inc-add", "Añadir ingreso")}</div>`}</div>`;
+}
+PC.addEventListener("change", () => renderWork());
+
+function wkPonEstado(id, status) {
+  const o = state.work.find((r) => r.id === id), antes = o && o.status;
+  const pon = (s) => { if (Work.setStatus(state.work, id, s)) { commitRoutine(); renderWork(); } };
+  if (!o || antes === status) return;
+  pon(status);
+  showUndo(Work.STATUS_LABEL[status], () => pon(antes));
 }
 
-/* Ingresos: total del mes con su desglose por tipo, y la lista de trabajos pagados agrupada por semana */
-function renderIncome(views) {
-  const curMonth = today().slice(0, 7);
-  const month = state.incMonth || curMonth, t = Work.monthTotal(state.work, month);
-  const now = today(), thisMon = mondayKey(now), lastMon = shiftDateKey(thisMon, -7);
-  const pays = Work.incomes(state.work, month);
-  const byWeek = new Map();
-  pays.forEach((r) => {
-    const wk = mondayKey(r.date);
-    if (!byWeek.has(wk)) byWeek.set(wk, []);
-    byWeek.get(wk).push(r);
-  });
-  const weeksHtml = [...byWeek.entries()].map(([wk, rows]) => {
-    const wkLabel = wk === thisMon ? "Esta semana" : wk === lastMon ? "Semana pasada" : `Semana del ${shortDate(wk)}`;
-    return `
-      <section class="inc-week" aria-label="${wkLabel}">
-        <h3 class="inc-week-head">${wkLabel}</h3>
-        <ul class="inc-week-list">
-          ${rows.map((r) => `
-            <li>
-              <button type="button" class="inc-row" data-action="inc-edit" data-id="${esc(r.id)}" aria-label="${esc(`${r.client}, ${shortDate(r.date)}, ${Work.TYPE_LABEL[r.type]}, ${Work.money(r.amount)}. Editar`)}">
-                <span class="inc-row-inner">
-                  <span class="inc-row-body">
-                    <span class="inc-client">${esc(r.client)}</span>
-                    <span class="inc-meta">${shortDate(r.date)} · ${Work.TYPE_LABEL[r.type]}</span>
-                  </span>
-                  <span class="inc-amount">${Work.money(r.amount)}</span>
-                </span>
-              </button>
-            </li>`).join("")}
-        </ul>
-      </section>`;
-  }).join("");
-  const split = Work.TYPES.filter((k) => t.byType[k] > 0).map((k) => `${Work.TYPE_LABEL[k]} ${Work.money(t.byType[k])}`).join(" · ");
-  const [yr] = month.split("-").map(Number);
-  const curYear = Number(curMonth.slice(0, 4));
-  const mesSolo = Work.monthLabel(month).split(" ")[0].toLowerCase() + (yr !== curYear ? ` de ${yr}` : "");
-  $("#work-body").innerHTML = `${views}
-    <div class="inc-month">
-      <button type="button" class="icon-btn" data-action="inc-prev" aria-label="Mes anterior">${RT_ICONS.prev}</button>
-      <h2 class="inc-month-title" id="inc-month" aria-live="polite">${Work.monthLabel(month)}</h2>
-      <button type="button" class="icon-btn" data-action="inc-next" aria-label="Mes siguiente" ${month >= curMonth ? "disabled" : ""}>${RT_ICONS.next}</button>
-    </div>
-    ${t.count ? `
-      <div class="inc-total">
-        <p class="inc-sum" id="inc-total" aria-label="Total de ${mesSolo}: ${Work.money(t.total)}">${Work.money(t.total)}</p>
-        ${split ? `<p class="inc-split" id="inc-split">${split}</p>` : ""}
-      </div>
-      <div class="inc-list">${weeksHtml}</div>
-    ` : `<p class="inc-empty"><span>No hay ingresos en ${mesSolo}.</span><span aria-hidden="true">·</span><button type="button" class="link-accent" data-action="inc-add-link">Añadir ingreso</button></p>`}`;
-}
-
-function renderIncomeSheet() {
-  const d = workDraft;
-  $("#work-sheet-title").textContent = d.id ? "Editar ingreso" : "Nuevo ingreso";
-  $("#work-sheet-body").innerHTML = `
-    <label class="setting-label" for="inc-client">Cliente</label>
-    <input id="inc-client" class="field" maxlength="${Work.MAX_CLIENT}" autocomplete="off" placeholder="Nombre del cliente" value="${esc(d.client)}">
-    <label class="setting-label mt-3" for="inc-amount">Monto en pesos</label>
-    <input id="inc-amount" class="field" inputmode="numeric" autocomplete="off" placeholder="150.000" value="${d.amount ? Work.money(d.amount).slice(2) : ""}">
-    <div class="flex gap-2 mt-3">
-      <div class="flex-1 min-w-0"><label class="setting-label" for="inc-date">Fecha</label><input id="inc-date" class="field" type="date" value="${esc(d.date)}"></div>
-      <div class="flex-1 min-w-0"><label class="setting-label" for="inc-type">Tipo</label>
-        <select id="inc-type" class="field">${Work.TYPES.map((k) => `<option value="${k}" ${d.type === k ? "selected" : ""}>${Work.TYPE_LABEL[k]}</option>`).join("")}</select></div>
-    </div>
-    <p id="wk-error" class="rem-error mt-2 text-xs" role="alert"></p>
-    <button class="btn-primary mt-3 w-full py-3" data-action="inc-save">Guardar</button>
-    ${d.id ? `<button class="btn-danger-soft mt-2 w-full py-3" data-action="inc-delete">Eliminar</button>` : ""}`;
-}
-
-function openIncomeSheet(rec) {
-  const month = state.incMonth || today().slice(0, 7);
-  workDraft = rec ? { ...rec } : { id: null, kind: "income", client: "", amount: 0, date: month === today().slice(0, 7) ? today() : month + "-01", type: "claude" };
-  renderIncomeSheet();
-  openSheet("#work-sheet");
-  if (!rec) $("#inc-client").focus();
-}
-
+/* Ficha: lo que ya existe se guarda al cambiarlo; lo nuevo, con «Guardar» */
+const wkPar = (n, dentro) => `<div class="par"><h3>${n}</h3>${dentro}</div>`;
+const wkElegir = (id, label, attr, ops, v) => `<div class="niveles seg" id="${id}" role="radiogroup" aria-label="${label}">${ops.map(([k, x]) => `<button type="button" role="radio" data-${attr}="${k}" aria-checked="${k === v}" class="${k === v ? "active" : ""}"><span>${x}</span></button>`).join("")}</div>`;
 function renderWorkSheet() {
-  const d = workDraft;
-  $("#work-sheet-title").textContent = d.id ? "Editar oportunidad" : "Nueva oportunidad";
-  $("#work-sheet-body").innerHTML = `
-    <label class="setting-label" for="wk-title">Trabajo u oferta</label>
-    <input id="wk-title" class="field" maxlength="${Work.MAX_TITLE}" autocomplete="off" placeholder="Redactor remoto de fin de semana" value="${esc(d.title)}">
-    <label class="setting-label mt-3" for="wk-url">Enlace</label>
-    <input id="wk-url" class="field" type="url" inputmode="url" maxlength="${Work.MAX_URL}" autocomplete="off" placeholder="https://…" value="${esc(d.url)}">
-    <div class="flex gap-2 mt-3">
-      <div class="flex-1 min-w-0"><label class="setting-label" for="wk-closes">Cierra el</label><input id="wk-closes" class="field" type="date" value="${esc(d.closes)}"></div>
-      <div class="flex-1 min-w-0"><label class="setting-label" for="wk-state">Estado</label>
-        <select id="wk-state" class="field">${Work.STATUSES.map((s) => `<option value="${s}" ${d.status === s ? "selected" : ""}>${Work.STATUS_LABEL[s]}</option>`).join("")}</select></div>
-    </div>
-    <label class="setting-label mt-3" for="wk-source">Origen</label>
-    <input id="wk-source" class="field" maxlength="${Work.MAX_SOURCE || 60}" autocomplete="off" placeholder="Por ejemplo: LinkedIn" value="${esc(d.source || "")}">
-    <label class="setting-label mt-3" for="wk-note">Nota</label>
-    <textarea id="wk-note" class="field" rows="3" maxlength="${Work.MAX_NOTE}" placeholder="Pago, requisitos, a quién escribir…">${esc(d.note)}</textarea>
-    <p id="wk-error" class="rem-error mt-2 text-xs" role="alert"></p>
-    <button class="btn-primary mt-3 w-full py-3" data-action="wk-save">Guardar</button>
-    ${d.id ? `<button class="btn-danger-soft mt-2 w-full py-3" data-action="wk-delete">Eliminar</button>` : ""}`;
+  const d = workDraft, oferta = d.kind === "opp", campo = (id, extra, v) => `<input id="${id}" class="campo" autocomplete="off" ${extra} value="${esc(v || "")}">`;
+  $("#work-sheet .sheet").setAttribute("aria-label", `${d.id ? "Editar" : oferta ? "Nueva" : "Nuevo"} ${oferta ? "oportunidad" : "ingreso"}`);
+  $("#work-sheet-head").innerHTML = oferta ? campo("wk-title", `maxlength="${Work.MAX_TITLE}" placeholder="Trabajo u oferta" aria-label="Trabajo u oferta"`, d.title) : campo("inc-client", `maxlength="${Work.MAX_CLIENT}" placeholder="Cliente" aria-label="Cliente"`, d.client);
+  $("#work-sheet-body").innerHTML = `${oferta
+    ? wkPar("Estado", wkElegir("wk-state", "Estado", "status", Work.STATUSES.map((s) => [s, Work.STATUS_LABEL[s]]), d.status))
+      + wkPar("Cierra el", campo("wk-closes", 'type="date" aria-label="Cierra el"', d.closes))
+      + wkPar("Enlace", `<div class="con-enlace">${campo("wk-url", `type="url" inputmode="url" maxlength="${Work.MAX_URL}" placeholder="https://" aria-label="Enlace"`, d.url)}${d.id ? wkEnlace(d) : ""}</div>`)
+      + wkPar("Origen", campo("wk-source", `maxlength="${Work.MAX_SOURCE || 60}" placeholder="Dónde la viste" aria-label="Origen"`, d.source))
+      + wkPar("Nota", `<textarea id="wk-note" class="campo" rows="2" maxlength="${Work.MAX_NOTE}" placeholder="Pago, requisitos, a quién escribir" aria-label="Nota">${esc(d.note || "")}</textarea>`)
+    : wkPar("Monto", campo("inc-amount", 'inputmode="numeric" placeholder="150.000" aria-label="Monto en pesos"', d.amount ? Work.money(d.amount).slice(2) : ""))
+      + wkPar("Fecha", campo("inc-date", 'type="date" aria-label="Fecha del pago"', d.date))
+      + wkPar("Tipo", wkElegir("inc-type", "Tipo", "type", Work.TYPES.map((k) => [k, Work.TYPE_LABEL[k]]), d.type))}
+    <p id="wk-error" class="rem-error" role="alert"></p>
+    <footer>${d.id ? rtBoton("wk-delete", oferta ? "Eliminar oportunidad" : "Eliminar ingreso", "quieta") : rtBoton("wk-save", "Guardar")}</footer>`;
 }
-
-function openWorkSheet(opp) {
-  workDraft = opp ? { ...opp } : { id: null, title: "", url: "", closes: "", status: "review", note: "", source: "" };
+function openWorkDraft(rec, nuevo) {
+  if (workDraft) closeWorkSheet();
+  workDraft = rec ? { ...rec } : nuevo;
   renderWorkSheet();
   openSheet("#work-sheet");
-  if (!opp) $("#wk-title").focus();
+  if (!rec) $("#work-sheet-head input").focus();
 }
-const closeWorkSheet = () => { closeSheet("#work-sheet"); workDraft = null; };
-$("#work-sheet-close").addEventListener("click", closeWorkSheet);
+const openWorkSheet = (opp) => openWorkDraft(opp, { id: null, kind: "opp", title: "", url: "", closes: "", status: "review", note: "", source: "" });
+function openIncomeSheet(rec) {
+  const month = state.incMonth || today().slice(0, 7);
+  openWorkDraft(rec, { id: null, kind: "income", client: "", amount: 0, date: state.incMonth ? month + "-01" : today(), type: "claude" });
+}
+/* Lee la ficha: [datos, error] */
+function readWorkSheet() {
+  const d = workDraft, v = (id) => $(id).value;
+  if (d.kind === "income") {
+    const data = { client: v("#inc-client"), amount: v("#inc-amount"), date: v("#inc-date"), type: d.type };
+    return [data, !data.client.trim() ? "Escribe el nombre del cliente." : !(Work.parseAmount(data.amount) > 0) ? "Escribe el monto en pesos, sin centavos (por ejemplo 150.000)." : !Work.isDate(data.date) ? "Elige la fecha del pago." : ""];
+  }
+  const data = { title: v("#wk-title"), url: v("#wk-url").trim(), closes: v("#wk-closes"), status: d.status, note: v("#wk-note"), source: v("#wk-source") };
+  return [data, !data.title.trim() ? "Escribe el nombre del trabajo u oferta." : data.url && !Work.cleanUrl(data.url) ? "El enlace debe empezar con https:// o http:// y no llevar espacios." : ""];
+}
+function saveWorkSheet(pintar = true) {
+  const d = workDraft, [data, error] = readWorkSheet();
+  $("#wk-error").textContent = error;
+  if (error) return false;
+  if (d.id) Work.update(state.work, d.id, data);
+  else if (d.kind === "income") Work.addIncome(state.work, data, Date.now(), uid());
+  else Work.add(state.work, data, Date.now(), uid());
+  if (d.kind === "income") state.incMonth = data.date.slice(0, 7) === today().slice(0, 7) ? null : data.date.slice(0, 7); // guardar lleva al mes del ingreso
+  commitRoutine();
+  if (pintar) renderWork();
+  return true;
+}
+function closeWorkSheet() {
+  if (workDraft?.id) saveWorkSheet(); // lo escrito no se pierde; si algo no vale, queda como estaba
+  workDraft = null;
+  closeSheet("#work-sheet");
+}
+$("#work-sheet-close").addEventListener("click", () => closeWorkSheet());
+$("#work-sheet").addEventListener("change", () => {
+  const id = workDraft?.id;
+  if (!id || !saveWorkSheet(false)) return;
+  alSoltar(() => {
+    renderWork();
+    const o = state.work.find((r) => r.id === id);
+    if (workDraft?.id !== id || !o || o.kind !== "opp") return;
+    $("#work-sheet .wk-link")?.remove(); // el enlace para abrir sigue al campo
+    $("#work-sheet .con-enlace").insertAdjacentHTML("beforeend", wkEnlace(o));
+  });
+});
+$("#work-sheet").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input")) { e.preventDefault(); if (workDraft?.id) e.target.blur(); else $("#work-sheet [data-action=wk-save]").click(); } });
 $("#work-sheet").addEventListener("click", (e) => {
   if (e.target === $("#work-sheet")) return closeWorkSheet();
-  const act = e.target.closest("[data-action]"), d = workDraft;
-  if (!act || !d) return;
-  if (act.dataset.action === "wk-save") {
-    const url = $("#wk-url").value.trim();
-    const data = { title: $("#wk-title").value, url, closes: $("#wk-closes").value, status: $("#wk-state").value, note: $("#wk-note").value, source: $("#wk-source") ? $("#wk-source").value : d.source };
-    const err = (t) => { $("#wk-error").textContent = t; };
-    if (!data.title.trim()) return err("Escribe el nombre del trabajo u oferta.");
-    if (url && !Work.cleanUrl(url)) return err("El enlace debe empezar con https:// o http:// y no llevar espacios.");
-    if (d.id) Work.update(state.work, d.id, data); else Work.add(state.work, data, Date.now(), uid());
-    commitRoutine();
+  const d = workDraft, op = e.target.closest("[data-status], [data-type]"), act = e.target.closest("[data-action]");
+  if (!d) return;
+  if (op) {
+    if (op.dataset.status) d.status = op.dataset.status; else d.type = op.dataset.type;
+    op.parentElement.querySelectorAll("button").forEach((b) => { b.classList.toggle("active", b === op); b.setAttribute("aria-checked", String(b === op)); });
+    if (d.id) saveWorkSheet();
+  } else if (act?.dataset.action === "wk-save") {
+    if (saveWorkSheet()) closeWorkSheet();
+  } else if (act?.dataset.action === "wk-delete") {
+    const before = clone(state.work);
+    Work.remove(state.work, d.id);
+    workDraft = null;
     closeWorkSheet();
-    renderWork();
-  } else if (act.dataset.action === "inc-save") {
-    const data = { client: $("#inc-client").value, amount: $("#inc-amount").value, date: $("#inc-date").value, type: $("#inc-type").value };
-    const err = (t) => { $("#wk-error").textContent = t; };
-    if (!data.client.trim()) return err("Escribe el nombre del cliente.");
-    if (!(Work.parseAmount(data.amount) > 0)) return err("Escribe el monto en pesos, sin centavos (por ejemplo 150.000).");
-    if (!Work.isDate(data.date)) return err("Elige la fecha del pago.");
-    if (d.id) Work.update(state.work, d.id, data); else Work.addIncome(state.work, data, Date.now(), uid());
-    state.incMonth = data.date.slice(0, 7) === today().slice(0, 7) ? null : data.date.slice(0, 7);
     commitRoutine();
-    closeWorkSheet();
     renderWork();
-  } else if (act.dataset.action === "inc-delete") {
-    askConfirm(`¿Eliminar el ingreso de «${d.client}»?`).then((yes) => {
-      if (!yes) return;
-      Work.remove(state.work, d.id);
-      commitRoutine();
-      closeWorkSheet();
-      renderWork();
-    });
-  } else if (act.dataset.action === "wk-delete") {
-    askConfirm(`¿Eliminar «${d.title}»?`).then((yes) => {
-      if (!yes) return;
-      Work.remove(state.work, d.id);
-      commitRoutine();
-      closeWorkSheet();
-      renderWork();
-    });
+    showUndo(d.kind === "opp" ? "Oportunidad eliminada" : "Ingreso eliminado", () => { state.work = before; commitRoutine(); renderWork(); });
   }
-});
-
-/* Cambiar el estado con un toque: se abre la lista de los cuatro estados */
-$("#work-status").addEventListener("click", (e) => {
-  const b = e.target.closest("[data-status]");
-  if (b && workStatusId && Work.setStatus(state.work, workStatusId, b.dataset.status)) { commitRoutine(); renderWork(); }
-  if (b || e.target === $("#work-status")) { closeSheet("#work-status"); workStatusId = null; }
 });
 
 $("#work-body").addEventListener("click", (e) => {
-  const filter = e.target.closest("#work-filter [data-all]");
-  if (filter) { state.workAll = filter.dataset.all === "1"; renderWork(); return; }
-  const view = e.target.closest("#work-view [data-view]");
-  if (view) { state.workView = view.dataset.view; renderWork(); return; }
   const btn = e.target.closest("[data-action]");
   if (!btn) return;
-  const card = btn.closest("[data-id]");
-  const opp = card && state.work.find((r) => r.id === card.dataset.id);
+  const id = btn.closest("[data-id]")?.dataset.id, rec = id && state.work.find((r) => r.id === id);
   switch (btn.dataset.action) {
-    case "wk-add": case "wk-add-link": openWorkSheet(null); break;
-    case "inc-add": case "inc-add-link": openIncomeSheet(null); break;
-    case "wk-toggle-disc": state.workAll = !state.workAll; renderWork(); break;
-    case "inc-edit": { const rec = state.work.find((r) => r.id === btn.dataset.id); if (rec) openIncomeSheet(rec); break; }
+    case "ejemplo": QuickCapture.open(btn.textContent); break;
+    case "wk-add": openWorkSheet(null); break;
+    case "inc-add": openIncomeSheet(null); break;
+    case "wk-edit": if (rec) openWorkSheet(rec); break;
+    case "inc-edit": if (rec) openIncomeSheet(rec); break;
+    case "wk-paso": {
+      const status = btn.dataset.status;
+      wkPonEstado(id, status);
+      $(`#work-body [data-id="${CSS.escape(id)}"] .via [data-status="${status}"]`)?.focus({ preventScroll: true });
+      break;
+    }
+    case "wk-toggle-disc": state.workAll = !state.workAll; renderWork(); $("#work-body [data-action=wk-toggle-disc]")?.focus({ preventScroll: true }); break;
     case "inc-prev": case "inc-next": {
       const next = Work.shiftMonth(state.incMonth || today().slice(0, 7), btn.dataset.action === "inc-prev" ? -1 : 1);
       state.incMonth = next >= today().slice(0, 7) ? null : next;
       renderWork();
+      $(`#work-body [data-action=${btn.dataset.action}]:not(:disabled)`)?.focus({ preventScroll: true });
       break;
     }
-    case "wk-edit": if (opp) openWorkSheet(opp); break;
-    case "wk-status":
-      if (!opp) break;
-      workStatusId = opp.id;
-      $("#work-status-title").textContent = opp.title;
-      $("#work-status-list").innerHTML = Work.STATUSES.map((s) => `<button data-status="${s}" class="${s === opp.status ? "active" : ""}">${Work.STATUS_LABEL[s]}${s === opp.status ? " ✓" : ""}</button>`).join("");
-      openSheet("#work-status");
-      break;
   }
 });
 
@@ -3122,7 +2911,6 @@ if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
 
 /* ---------- Inicio ---------- */
 if (!TITLES[state.tab]) state.tab = "tasks";
-if (!["all", "pending", "done"].includes(state.filter)) state.filter = "all";
 // Un borrador nuevo sin guardar no sobrevive a una recarga
 state.books = state.books.filter((b) => !b.isNew);
 initTheme();

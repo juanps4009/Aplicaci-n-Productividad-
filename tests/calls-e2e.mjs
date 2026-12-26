@@ -74,7 +74,7 @@ await p.click('#close-claude');
 ok('sin código de sincronización: la hoja de Claude explica cómo empezar');
 
 // ---- crear código y que Claude escriba con la herramienta
-await p.click('#open-settings'); await p.evaluate(() => { document.querySelector('#sync-card').open = true; });
+await p.click('#open-settings'); assert(await p.locator('#claude-sheet.hidden').count()); // Ajustes y Mensajes no se amontonan
 await p.click('[data-action=sync-create]');
 await p.click('[data-action=sync-show]'); // v3: el código sale oculto hasta tocar «Mostrar»
 await p.waitForFunction(() => /\w{4}-\w{4}/.test(document.querySelector('#sync-body').innerText));
@@ -84,14 +84,13 @@ const tool = (...argv) => llamar(argv, { code, server: SERVER, fetch: serverFetc
 assert.strictEqual(await tool('mensaje', 'Ya', 'quedó', 'tu', 'resumen', 'semanal.'), 'Mensaje guardado; lo verá en la app (no hay celular con avisos conectado).');
 await p.evaluate(() => refreshClaude());
 await p.waitForSelector('#claude-badge:not(.hidden)');
-assert.strictEqual(await p.getAttribute('#open-claude', 'aria-label'), 'Claude: 1 mensaje nuevo');
+assert.strictEqual(await p.getAttribute('#open-claude', 'aria-label'), 'Mensajes con Claude: 1 nuevo');
 await p.evaluate(() => showTab('home'));
-await p.waitForSelector('.claude-strip');
-assert((await p.textContent('.claude-strip')).includes('Claude te escribió') && (await p.textContent('.claude-strip')).includes('Ya quedó tu resumen semanal.'));
-ok('Claude escribe con llamar.mjs → aviso en la cabecera y tarjeta en el Inicio');
+assert(await p.locator('#claude-badge').isVisible()); assert.strictEqual(await p.innerText('#claude-badge'), '1');
+ok('Claude escribe con llamar.mjs → aviso en la cabecera, también en Inicio');
 
 // ---- leer, contestar y dejar un encargo
-await p.click('.claude-strip');
+await p.click('#open-claude');
 await p.waitForSelector('#claude-thread .msg.theirs');
 assert((await p.textContent('#claude-thread')).includes('Ya quedó tu resumen semanal.'));
 assert(await p.locator('#claude-badge').isHidden());
@@ -102,7 +101,7 @@ await p.waitForSelector('#claude-thread .msg.mine');
 await p.fill('#claude-input', 'Revisa si hay ofertas nuevas de redacción.');
 await p.click('#claude-compose [data-kind=encargo]');
 await p.waitForFunction(() => document.querySelectorAll('#claude-thread .msg.mine').length === 2);
-assert((await p.textContent('#claude-thread .msg.encargo')).includes('Encargo · pendiente')); // (el CSS lo muestra en mayúsculas)
+assert((await p.textContent('#claude-thread .msg.encargo')).includes('Tu encargo, pendiente'));
 assert.strictEqual(await p.inputValue('#claude-input'), '');
 let out = await tool('respuestas'); assert(out.includes('Gracias, lo leo esta noche.'));
 out = await tool('encargos'); assert(out.includes('Revisa si hay ofertas nuevas de redacción.'));

@@ -28,6 +28,16 @@ const assert = require('assert');
   await p.click('#quick-due [data-quick="1"]');
   assert.strictEqual(await p.inputValue('#task-due'), ''); ok('tocar otra vez la quita');
   await p.click('#quick-due [data-quick="0"]'); await addInline('Pagar luz');
+  // en el computador la ficha va al lado: cambiar el texto y tocar otra tarea guarda la primera y abre la segunda
+  await addInline('Otra tarea');
+  { const n = await p.locator('#task-groups .task-item').count(), fila = (i) => p.locator('#task-groups .task-item').nth(i); assert(n >= 2);
+    const [idA, idB] = [await fila(0).getAttribute('data-id'), await fila(1).getAttribute('data-id')], q = (id) => p.locator(`#task-groups .task-item[data-id="${id}"]`);
+    const abrir = (id) => q(id).locator('.task-text').click({ delay: 120 }), antes = await q(idA).locator('.task-text').innerText();
+    await abrir(idA); await p.click('#ficha-text'); await p.keyboard.press('End'); await p.keyboard.type(' ya'); await abrir(idB);
+    assert(await q(idB).evaluate((e) => e.classList.contains('elegida'))); assert.strictEqual(await q(idA).locator('.task-text').innerText(), antes + ' ya');
+    await abrir(idA); await p.click('#ficha-text'); await p.keyboard.press('End'); for (let i = 0; i < 3; i++) await p.keyboard.press('Backspace'); await abrir(idB); assert.strictEqual(await q(idA).locator('.task-text').innerText(), antes);
+    ok('en el computador, tocar otra tarea mientras escribes guarda y no pierde el toque'); }
+  await p.evaluate(() => { state.tasks = state.tasks.filter((t) => t.text !== 'Otra tarea'); persistTasks(); });
   assert.strictEqual(await due('Pagar luz'), '2026-10-05'); ok('«Hoy» al crear');
   assert.strictEqual(await p.inputValue('#task-due'), '');
   assert(!(await p.locator('#quick-due .active').count())); ok('el campo queda limpio');
@@ -59,11 +69,22 @@ const assert = require('assert');
 
   // borrar completadas con deshacer
   await task('Uno').locator('input[type=checkbox]').click(); await task('Tres').locator('input[type=checkbox]').click();
-  await p.click('[data-group=done] [data-action=toggle-group]'); await p.click('[data-action=clear-done]'); await p.click('#confirm-ok');
+  assert.strictEqual(await p.innerText('#ver-hechas'), '2 hechas'); await p.click('#ver-hechas'); await p.click('[data-action=clear-done]'); await p.click('#confirm-ok');
   assert.strictEqual(await order(), 'Dos,Pagar luz'); assert.strictEqual(await p.innerText('#undo-msg'), '2 tareas borradas');
   await p.click('#undo-btn');
   assert.strictEqual(await order(), start); ok('deshacer borrar completadas');
   assert.strictEqual(await task('Uno').locator('input[type=checkbox]').isChecked(), true);
+
+  // notas: en el celular, su página; en el computador, dentro de la ficha
+  const guardada = (t) => p.evaluate((t) => JSON.parse(localStorage.getItem('prod.tasks')).find((x) => x.text === t), t), texto = async (t) => ((await guardada(t)).doc || []).map((x) => x.text).join('|');
+  await task('Uno').locator('input[type=checkbox]').click(); await task('Tres').locator('input[type=checkbox]').click();
+  await task('Uno').locator('[data-action=menu-task]').click(); await p.click('#menu-notes'); assert(await p.isVisible('#notes-page #notes-editor')); assert.strictEqual(await p.innerText('#notes-title'), 'Uno');
+  await p.keyboard.type('nota de uno'); await p.click('#notes-listo', { delay: 120 }); assert(await p.isHidden('#notes-page')); assert.strictEqual(await texto('Uno'), 'nota de uno'); assert(await task('Uno').locator('.has-notes').isVisible()); ok('celular: las notas en su página, con Listo');
+  await p.setViewportSize({ width: 1280, height: 800 }); await p.waitForSelector('#ficha-notas #notes-editor'); const marca = (await guardada('Uno')).updatedAt;
+  await task('Uno').locator('.task-main').click(); assert.strictEqual(await p.innerText('#notes-editor'), 'nota de uno'); await task('Dos').locator('.task-main').click(); assert.strictEqual((await p.innerText('#notes-editor')).trim(), ''); assert.strictEqual((await guardada('Uno')).updatedAt, marca); ok('mirar las notas no cuenta como cambiarlas');
+  await p.click('#notes-editor'); await p.keyboard.type('nota de dos'); await task('Tres').locator('.task-main').click({ delay: 400 }); assert.strictEqual(await p.innerText('#ficha-text'), 'Tres'); assert.strictEqual((await p.innerText('#notes-editor')).trim(), ''); assert.strictEqual(await texto('Dos'), 'nota de dos'); assert.strictEqual(await texto('Tres'), ''); assert(await task('Dos').locator('.has-notes').count());
+  await task('Dos').locator('[data-action=notes-task]').click(); await p.keyboard.type(', al final'); await p.click('.nav-btn[data-tab=home]'); assert.strictEqual(await texto('Dos'), 'nota de dos, al final'); await p.click('.nav-btn[data-tab=tasks]'); ok('computador: las notas en la ficha; cambiar de tarea o de pestaña las guarda');
+  await task('Dos').locator('.task-main').click(); await p.click('#notes-editor'); await p.keyboard.press('Control+End'); await p.keyboard.type('!'); await p.click('#menu-delete', { delay: 120 }); assert(!(await task('Dos').count())); await p.click('#undo-btn'); assert.strictEqual(await texto('Dos'), 'nota de dos, al final!'); ok('eliminar desde la ficha mientras se escribe, y deshacer, conserva la nota');
 
   assert.deepStrictEqual(errs, []); ok('sin errores en consola');
   await b.close();

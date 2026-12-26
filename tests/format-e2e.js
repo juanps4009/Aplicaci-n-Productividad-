@@ -44,14 +44,14 @@ const assert = require('assert');
   await p.reload(); assert.strictEqual(await p.locator('.task-item .task-text .rt[data-u="#2563eb"]').count(), 1); ok('el formato sigue tras recargar');
 
   // ---- editar el título de la tarea
-  await p.click('.task-item [data-action=menu-task]'); await p.click('#menu-edit');
-  assert.strictEqual(await p.locator('.task-item.editing .rt-line .rt').count() > 0, true); ok('al editar se ve el formato');
-  await p.click('.task-item.editing .rt-line'); await p.keyboard.press('Control+A'); await p.waitForSelector(bar);
-  await act('clear'); assert.strictEqual(await p.locator('.task-item.editing .rt-line .rt').count(), 0); ok('quitar formato');
+  await p.click('.task-item [data-action=menu-task]'); await p.click('#ficha-text');
+  assert.strictEqual(await p.locator('#ficha-text .rt').count() > 0, true); ok('al editar se ve el formato');
+  await p.click('#ficha-text'); await p.keyboard.press('Control+A'); await p.waitForSelector(bar);
+  await act('clear'); assert.strictEqual(await p.locator('#ficha-text .rt').count(), 0); ok('quitar formato');
   await p.keyboard.press('Home'); await p.keyboard.press('Shift+ArrowRight'); await p.keyboard.press('Shift+ArrowRight'); await act('hl'); await pick('hl', '#ca8a04');
   await p.keyboard.press('Control+B'); // Control+B alterna negrita
   await act('align'); await p.click('#format-bar .fb-sub [data-kind=align][data-val=center]'); // centrar el título
-  await p.click('[data-action=save-task]');
+  await p.press('#ficha-text', 'Enter'); await p.waitForTimeout(100); if (await p.locator('#ficha-cerrar').isVisible()) await p.click('#ficha-cerrar');
   t = (await stored('prod.tasks'))[0]; assert(t.marks.some((m) => m.s === 0 && m.e === 2 && m.h === '#ca8a04' && m.b === 1)); assert(!t.marks.some((m) => m.e > 2)); ok('guardar la edición conserva solo el formato nuevo');
   assert.strictEqual(t.align, 'center'); assert.strictEqual(await p.locator('.task-item .task-text[data-align=center]').count(), 1); ok('título de tarea centrado');
 
@@ -68,7 +68,7 @@ const assert = require('assert');
   await act('align'); await p.click('#format-bar .fb-sub [data-kind=align][data-val=center]');
   await p.keyboard.press('Enter'); await p.keyboard.type('firma'); assert.strictEqual(await p.locator('#notes-editor .blk[data-align=center]').count(), 2);
   await act('align'); await p.click('#format-bar .fb-sub [data-kind=align][data-val=right]');
-  await p.waitForTimeout(400); await p.click('#notes-back'); await p.reload(); await p.click('.task-item [data-action=notes-task]');
+  await p.waitForTimeout(400); await p.reload(); await p.click('.task-item [data-action=notes-task]');
   const doc = (await stored('prod.tasks'))[0].doc;
   assert(doc[0].marks && doc[0].marks.some((m) => m.h === '#16a34a' && m.b === 1)); assert(doc.some((d) => d.type === 'h1' && d.text === 'Gran título')); ok('las notas guardan texto, tipo y formato');
   assert.strictEqual(doc.find((d) => d.text === 'Gran título').align, 'center'); assert.strictEqual(doc.find((d) => d.text === 'firma').align, 'right'); assert(doc[0].align === undefined);
@@ -77,7 +77,6 @@ const assert = require('assert');
   // Retroceso al inicio une los bloques conservando el formato
   await p.click('#notes-editor .blk:nth-child(2)'); await p.keyboard.press('Home'); await p.keyboard.press('Backspace'); await p.waitForTimeout(400);
   assert((await p.$$eval('#notes-editor .blk', (e) => e.length)) === doc.length - 1); assert(await p.locator('#notes-editor .blk:first-child .rt').count() >= 1); ok('Retroceso une bloques y conserva el formato');
-  await p.click('#notes-back');
 
   // ---- resumen por bloques: cuadros con formato, una línea = un bloque
   await p.click('.nav-btn[data-tab=books]'); await p.click('#new-book');
@@ -91,13 +90,13 @@ const assert = require('assert');
   await p.click('[data-action=done]');
   const bk = (await stored('prod.books'))[0];
   assert.strictEqual(bk.titleAlign, 'right'); assert.deepStrictEqual(bk.ideasAligns, ['', 'center']); assert(bk.authorAlign === undefined && bk.notesAligns === undefined);
-  assert.strictEqual(await p.locator('#book-detail .page-title[data-align=right]').count(), 1); assert.strictEqual(await p.locator('#book-detail .box.ideas .ln[data-align=center]').innerText(), 'segunda idea'); ok('resumen: título a la derecha y una línea del cuadro centrada');
+  assert.strictEqual(await p.locator('#page-title[data-align=right]').count(), 1); assert.strictEqual(await p.locator('#book-read .ideas .ln[data-align=center]').innerText(), 'segunda idea'); ok('resumen: título a la derecha y una línea del cuadro centrada');
   assert.strictEqual(bk.ideas, 'primera idea\nsegunda idea'); assert(bk.ideasMarks && bk.ideasMarks.length === 2 && bk.ideasMarks[0].s === 0 && bk.ideasMarks[0].e === 12 && bk.ideasMarks[1].s === 13 && bk.ideasMarks[1].e === 25 && bk.ideasMarks.every((m) => m.c === '#9333ea'));
   assert(bk.titleMarks && bk.titleMarks[0].b === 1 && bk.author === 'Autora' && !bk.authorMarks); ok('resumen por bloques: título, autor y cuadros guardan su formato');
-  assert.strictEqual(await p.locator('#book-detail .page-title .rt[data-b]').count(), 1); assert.strictEqual(await p.locator('#book-detail .box.ideas p .rt[data-c="#9333ea"]').count(), 2);
-  assert((await p.locator('#book-detail .box.ideas p').innerText()).includes('primera idea\nsegunda idea')); ok('la vista del resumen muestra el formato y los saltos de línea');
-  await p.click('#book-back'); assert.strictEqual(await p.locator('#book-list .book-row-title .rt[data-b]').count(), 1); ok('la lista de resúmenes también');
-  await p.click('.book-open'); await p.click('[data-action=edit]'); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .blk').count(), 2); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .rt').count() >= 2, true); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .blk[data-align=center]').count(), 1); ok('al editar de nuevo, cada línea es un bloque con su formato y su alineación');
+  assert.strictEqual(await p.locator('#page-title .rt[data-b]').count(), 1); assert.strictEqual(await p.locator('#book-read .ideas p .rt[data-c="#9333ea"]').count(), 2);
+  assert((await p.locator('#book-read .ideas p').innerText()).includes('primera idea\nsegunda idea')); ok('la vista del resumen muestra el formato y los saltos de línea');
+  assert.strictEqual(await p.locator('#book-list .book-row-title .rt[data-b]').count(), 1); ok('la lista de resúmenes también');
+  await p.click('.pie-libro [data-action=edit]'); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .blk').count(), 2); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .rt').count() >= 2, true); assert.strictEqual(await p.locator('.sec-editor[data-section=ideas] .blk[data-align=center]').count(), 1); ok('al editar de nuevo, cada línea es un bloque con su formato y su alineación');
   await p.click('[data-action=done]');
 
   // ---- datos de otro dispositivo: solo se aceptan colores #rrggbb y tamaños conocidos (nada de HTML ni CSS)
