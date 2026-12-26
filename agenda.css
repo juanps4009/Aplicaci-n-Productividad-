@@ -471,6 +471,7 @@ body[data-tab="books"] #page-title.largo { font-size: 1.375rem; line-height: 1.1
 .recorrido > button { height: 52px; padding: 0; display: grid; place-items: center; color: var(--accent); }
 .recorrido > button:disabled { color: var(--faint); opacity: 0.5; }
 .recorrido svg { width: 20px; height: 20px; }
+.recorrido .cap-actual { margin: 0; text-align: center; font-size: var(--text-base); font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
 .tira { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; justify-items: center; height: 52px; cursor: pointer; touch-action: none; }
 .tira i { position: relative; width: min(7px, 74%); height: calc(36px * var(--h, 0.2)); margin-bottom: 10px; border-radius: 2px; background: var(--bar); }
 .tira .sin { height: 9px; border: 1.5px solid var(--muted); background: none; }
