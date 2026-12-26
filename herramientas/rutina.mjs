@@ -25,6 +25,8 @@
      resumenes                                      lista los resúmenes de libros (título, autor y plantilla)
      resumen agregar --libro "título" [--autor "…"] (--archivo resumen.md | --texto "…") [--forzar-libre]
                                                     añade el texto AL FINAL del resumen (plantilla «Libre»); si el libro no existe, lo crea
+     resumen cambiar --libro "título" --empieza "comienzo del bloque" (--texto "…" | --archivo linea.md)
+                                                    reemplaza UN bloque ya guardado (el único que empieza así) por una línea nueva
      resumen ver --libro "título" [--json]          lo muestra en ese mismo formato, para comprobar cómo quedó
                                                     (formato del texto: ver herramientas/resumen-texto.mjs)
 
@@ -414,7 +416,7 @@ export async function run(argv, env = {}) {
     }
     case "resumen": {
       const sub = pos[1];
-      if (sub !== "agregar" && sub !== "ver") fail("Con los resúmenes se puede: resumen agregar --libro … o resumen ver --libro … (y «resumenes» para la lista).");
+      if (!["agregar", "ver", "cambiar"].includes(sub)) fail("Con los resúmenes se puede: resumen agregar, resumen cambiar o resumen ver --libro … (y «resumenes» para la lista).");
       if (!opt.libro || opt.libro === true) fail("Falta --libro \"título del libro\".");
       const found = findBook(books, String(opt.libro));
       if (sub === "ver") {
@@ -424,6 +426,26 @@ export async function run(argv, env = {}) {
         say(`${b.title || "(sin título)"}${b.author ? ` — ${b.author}` : ""} (plantilla ${b.template === "free" ? "libre" : "por bloques"}, ${b.doc.length} bloque(s))`, "", formatDoc(b.doc) || "_El resumen libre está vacío._");
         if (b.template !== "free" && SECTIONS.some((k) => String(b[k] || "").trim())) say("", "_Este libro también tiene cuadros de la plantilla por bloques, que esta orden no muestra._");
         return out.join("\n");
+      }
+      if (sub === "cambiar") {
+        if (!found) fail(`No hay ningún resumen del libro «${opt.libro}».`);
+        if (!opt.empieza || opt.empieza === true || !String(opt.empieza).trim()) fail("Falta --empieza \"comienzo del bloque que quieres cambiar\".");
+        const src = opt.archivo && opt.archivo !== true ? readFileSync(String(opt.archivo), "utf8") : opt.texto === true || opt.texto === undefined ? fail("Falta --archivo o --texto con la línea nueva.") : String(opt.texto);
+        let nb;
+        try { nb = parseDoc(src); } catch (e) { if (e instanceof FormatoError) fail(e.message); throw e; }
+        if (nb.length !== 1) fail(nb.length ? `El texto nuevo tiene ${nb.length} bloques; «resumen cambiar» reemplaza un solo bloque por una sola línea.` : "El texto nuevo está vacío.");
+        const book = asDoc(found);
+        const start = plain(opt.empieza);
+        const hits = book.doc.map((b, i) => [b, i]).filter(([b]) => plain(b.text || "").startsWith(start));
+        if (!hits.length) fail(`En «${book.title}» no hay ningún bloque que empiece con «${opt.empieza}».`);
+        if (hits.length > 1) fail(`En «${book.title}» hay ${hits.length} bloques que empiezan con «${opt.empieza}». Escribe más del comienzo.`);
+        const [old, i] = hits[0];
+        const { marks: _m, align: _a, ...keep } = old; // otros campos del bloque (y su id) se conservan
+        book.doc[i] = { ...keep, ...nb[0] };
+        Object.keys(found).forEach((k) => delete found[k]); Object.assign(found, book);
+        changedBooks.push(found);
+        say(`Cambiado el bloque ${i + 1} de «${book.title}»:`, `  antes: ${formatDoc([old])}`, `  ahora: ${formatDoc([book.doc[i]])}`);
+        break;
       }
       const body = opt.archivo && opt.archivo !== true ? readFileSync(String(opt.archivo), "utf8") : opt.texto === true || opt.texto === undefined ? fail("Falta --archivo o --texto.") : String(opt.texto);
       let blocks;

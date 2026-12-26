@@ -198,6 +198,21 @@ ok('el código se toma de PENDIENTES_CODIGO o del archivo local, se valida y nun
   clock += 1000; out = await cli('resumen', 'agregar', '--libro', 'Otro libro', '--autor', 'Otro nombre', '--texto', 'x', '--forzar-libre');
   const b2 = await bookRow('bk2'); assert.strictEqual(b2.template, 'free'); assert.strictEqual(b2.ideas, 'Una idea'); assert.strictEqual(b2.author, 'Autor Dos'); // el autor que ya tenía no se cambia
 
+  // cambiar un bloque ya guardado: mismo id y lugar, sin duplicar; lo demás queda igual
+  { const antes = await bookRow('bk1'), i = antes.doc.findIndex((x) => x.text.startsWith('Lista con'));
+    clock += 1000; out = await cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'lista con', '--texto', '- [Lista cambiada]{resaltado=amarillo} y más');
+    assert(out.includes(`Cambiado el bloque ${i + 1}`) && out.includes('ahora: - [Lista cambiada]{resaltado=amarillo} y más'));
+    const ahora = await bookRow('bk1'); assert.strictEqual(ahora.doc.length, antes.doc.length);
+    assert.deepStrictEqual(ahora.doc[i], { id: antes.doc[i].id, type: 'ul', text: 'Lista cambiada y más', marks: [{ s: 0, e: 14, h: '#ca8a04' }] });
+    ahora.doc.forEach((x, j) => { if (j !== i) assert.deepStrictEqual(x, antes.doc[j]); });
+    clock += 1000; await cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Una cita', '--texto', '> Cita nueva {derecha}');
+    assert.deepStrictEqual((await bookRow('bk1')).doc.find((x) => x.text === 'Cita nueva').align, 'right');
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'no hay', '--texto', 'x'), /ningún bloque que empiece/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Cap', '--texto', 'x'), /hay 2 bloques/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Otra línea', '--texto', 'a\nb'), /un solo bloque/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--texto', 'x'), /Falta --empieza/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Otra'), /Falta --archivo o --texto/); }
+
   // errores y lista
   await assert.rejects(cli('resumen', 'ver', '--libro', 'No existe'), /No hay ningún resumen/); await assert.rejects(cli('resumen', 'agregar', '--texto', 'x'), /Falta --libro/);
   await assert.rejects(cli('resumen', 'agregar', '--libro', 'Libro de prueba'), /Falta --archivo o --texto/); await assert.rejects(cli('resumen', 'agregar', '--libro', 'Libro de prueba', '--texto', '  '), /vacío/);
