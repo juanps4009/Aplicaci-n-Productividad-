@@ -38,6 +38,7 @@ npm run e2e
 | `sync-e2e.mjs` | Dos dispositivos + un Android simulado contra el código real del servidor |
 | `format-e2e.js` | Formato de texto en el navegador: tareas, notas, resúmenes, Enter/Retroceso, datos maliciosos |
 | `full4.js`, `full5.js` | Tareas, notas, resúmenes, recordatorios, tema |
+| `rail-e2e.js` | Carril de puntos del resumen libre: un punto por subtítulo (regla) o por título |
 | `capitulos-e2e.js` | Hoja libre sin total: pasar de un capítulo escrito a otro con las flechas |
 | `push-client.js`, `deeplink.js`, `legacy.js`, `mig.js`, `cfg.js` | Avisos push, enlace `#task=`, datos de versiones antiguas, migraciones, `config.js` |
 

@@ -2105,10 +2105,17 @@ function capitulosHTML(b, notas, caps, pc) {
   return out.length ? `<div class="texto">${out.join("")}</div>` : "";
 }
 
+/* Puntos del carril: un punto por subtítulo (p. ej. cada regla de un capítulo) si hay al menos dos;
+   si no, uno por título, como antes. */
+function railHeads(doc) {
+  const subs = doc.filter((x) => x.type === "h2");
+  return subs.length >= 2 ? subs : doc.filter((x) => x.type === "h1");
+}
+
 function hojaLibreHTML(doc) {
   if (!doc.length) return "";
-  const titles = doc.filter((x) => x.type === "h1");
-  const rail = titles.length >= 2 ? `<nav class="dot-rail" aria-label="Secciones del resumen">${titles.map((t) => `<button type="button" data-action="goto" data-target="${esc(t.id)}" title="${esc(t.text)}" aria-label="Ir a ${esc(t.text)}"></button>`).join("")}</nav>` : "";
+  const titles = railHeads(doc);
+  const rail = titles.length >= 2 ? `<nav class="dot-rail${titles.length > 12 ? " dense" : ""}" aria-label="Secciones del resumen">${titles.map((t) => `<button type="button" data-action="goto" data-target="${esc(t.id)}" title="${esc(t.text)}" aria-label="Ir a ${esc(t.text)}"></button>`).join("")}</nav>` : "";
   return `<div class="free-body">${docViewHTML(doc)}${rail}</div>`;
 }
 
@@ -2326,7 +2333,7 @@ function updateCapActual() {
 window.addEventListener("scroll", updateCapActual, { passive: true });
 
 function updateActiveDots() {
-  const body = $("#book-read .free-body"), heads = body ? [...body.querySelectorAll('.blk[data-type="h1"]')] : [];
+  const body = $("#book-read .free-body"), heads = body ? [...body.querySelectorAll(".dot-rail button")].map((b) => body.querySelector(`.blk[data-id="${CSS.escape(b.dataset.target)}"]`)).filter(Boolean) : [];
   if (!heads.length) return;
   let current = heads[0].dataset.id;
   heads.forEach((h) => { if (h.getBoundingClientRect().top <= 180) current = h.dataset.id; });
@@ -2434,7 +2441,7 @@ function onBookClick(e) {
       irCapitulo(capVecino(book, action === "cap-prev" ? -1 : 1));
       $(`#tab-books [data-action=${action}]:not(:disabled)`)?.focus({ preventScroll: true });
       break;
-    case "goto": $(`#book-read .blk[data-type="h1"][data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
+    case "goto": $(`#book-read .blk[data-id="${CSS.escape(btn.dataset.target)}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }); break;
     case "template":
       syncDraft($("#book-page"), d);
       d.template = btn.dataset.value;
