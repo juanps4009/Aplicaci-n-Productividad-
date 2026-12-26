@@ -50,10 +50,10 @@ const relleno = (t, n) => Array.from({ length: n }, (_, i) => ({ id: t + i, type
 
     // Rutina: sin «Falta hoy»; se marca tocando la casilla de hoy; nombre largo en una línea, completo al tocarlo
     await p.evaluate(() => window.scrollTo(0, 0)); await p.tap('.nav-btn[data-tab=routine]'); assert.strictEqual(await p.locator('.falta-hoy').count(), 0);
-    await p.tap('.pauta .tecla.hoy'); assert.strictEqual(await p.getAttribute('.pauta .tecla.hoy', 'aria-checked'), 'true'); assert((await leer('prod.routine')).some((r) => r.id === 'p:2026-12-23' && r.done['i:l'])); ok('Rutina: se marca tocando la casilla de hoy con el dedo');
+    await p.tap('.rt-fila .rt-chk'); assert.strictEqual(await p.getAttribute('.rt-fila .rt-chk', 'aria-checked'), 'true'); assert((await leer('prod.routine')).some((r) => r.id === 'p:2026-12-23' && r.done['i:l'])); ok('Rutina: se marca tocando la casilla de hoy con el dedo');
     const n1 = await p.$eval('.rt-nombre', (e) => e.getBoundingClientRect().height); await p.tap('.rt-nombre'); const n2 = await p.$eval('.rt-nombre', (e) => e.getBoundingClientRect().height);
     assert(n2 > n1 * 1.5 && (await p.getAttribute('.rt-nombre', 'aria-expanded')) === 'true'); ok('nombre largo en una línea; al tocarlo se ve completo');
-    const fin = await p.$eval('.tablero', (e) => e.getBoundingClientRect().bottom); assert(fin <= 780 - 54, 'la semana se ve sin desplazarse'); ok('barras más bajas: toda la semana a la vista');
+    const fin = await p.$eval('.rt-lista', (e) => e.getBoundingClientRect().bottom); assert(fin <= 780 - 54, 'la rutina se ve sin desplazarse'); ok('Rutina en lista: todo a la vista, sin barras altas');
     assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); ok('sin desplazamiento lateral');
     await ctx.close();
   }

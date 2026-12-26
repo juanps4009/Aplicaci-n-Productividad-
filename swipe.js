@@ -2,11 +2,11 @@
 /* Deslizar para actuar, siempre con «Deshacer»:
    Inicio (.home-task): a la derecha la marca hecha (o la devuelve).
    Pendientes: a la derecha la marca hecha (o la devuelve), a la izquierda la pasa a mañana.
-   Rutina (.pauta): a la derecha marca el hábito como hecho (o lo devuelve).
+   Rutina (.rt-fila): a la derecha marca el hábito como hecho (o lo devuelve).
    Trabajo (.wk-card): a la derecha avanza el estado de la oferta, a la izquierda la descarta.
    Cargar después de app.js y capture.js. No empieza a menos de 24 px del borde (ahí va el gesto «atrás» del celular). */
 (function () {
-  const ROWS = "#task-groups li.task-item[data-id]:not(.editing), .home-task[data-id], .pauta[data-hecho], .wk-card[data-id]";
+  const ROWS = "#task-groups li.task-item[data-id]:not(.editing), .home-task[data-id], .rt-fila[data-hecho], .wk-card[data-id]";
   const NEXT = { review: "applied", applied: "replied", replied: "replied", discarded: "review" };
   const hasState = () => typeof state !== "undefined"; // «state» lo declara app.js
   const notify = (msg, undo) => (window.QuickCapture ? QuickCapture.toast(msg, "Deshacer", undo) : null);
@@ -26,7 +26,7 @@
   document.addEventListener("pointermove", (e) => {
     if (!drag || e.pointerId !== drag.pid) return;
     const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
-    const rightOnly = drag.row.matches(".home-task, .pauta") || (drag.row.matches(".wk-card") && drag.row.classList.contains("s-discarded"));
+    const rightOnly = drag.row.matches(".home-task, .rt-fila") || (drag.row.matches(".wk-card") && drag.row.classList.contains("s-discarded"));
     const leftOnly = drag.row.matches(".wk-card") && drag.row.classList.contains("s-replied");
     if (!drag.on) {
       if (rightOnly && dx < 0) return;
@@ -88,7 +88,7 @@
       notify(dir > 0 ? `Estado: ${Work.STATUS_LABEL[to].toLowerCase()}` : "Oferta descartada", () => { Work.setStatus(state.work, id, before); commitRoutine(); renderWork(); });
       return;
     }
-    if (row.matches(".pauta")) {
+    if (row.matches(".rt-fila")) {
       if (dir < 0) return;
       const item = hasState() && state.routine.find((r) => r.id === id && r.kind === "item");
       if (!item) return;

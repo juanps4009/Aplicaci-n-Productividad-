@@ -89,7 +89,7 @@ const assert = require('assert');
   await p.click('.nav-btn[data-tab=work]');
   // Rutina: solo se desliza lo que toca hoy
   await p.evaluate(() => { const it = state.routine.find((r) => r.text === 'Revisar ofertas en Workana'); it.days = []; commitRoutine(); showTab('routine'); });
-  await swipe('.pauta:has-text("Workana")', 260); assert.strictEqual(await p.locator('.pauta:has-text("Workana") .tecla.hoy').getAttribute('aria-checked'), 'true'); ok('hábito: deslizar a la derecha lo marca'); await p.evaluate(() => showTab('work'));
+  await swipe('.rt-fila:has-text("Workana")', 260); assert.strictEqual(await p.locator('.rt-fila:has-text("Workana") .rt-chk').getAttribute('aria-checked'), 'true'); ok('hábito: deslizar a la derecha lo marca'); await p.evaluate(() => showTab('work'));
   await swipe('.wk-card:has-text("Traductor remoto")', 260);
   let o2 = (await routine()).find((r) => r.title === 'Traductor remoto'); assert.strictEqual(o2.status, 'applied');
   await swipe('.wk-card:has-text("Traductor remoto")', -260); o2 = (await routine()).find((r) => r.title === 'Traductor remoto'); assert.strictEqual(o2.status, 'discarded'); ok('ofertas: avanzar y descartar');
