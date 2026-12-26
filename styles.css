@@ -212,6 +212,8 @@ ul { margin: 0; padding: 0; list-style: none; }
 .dot-rail button { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; }
 .dot-rail button::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--faint); transition: transform var(--dur-fast), background var(--dur-fast); }
 .dot-rail button.active::after { background: var(--accent); transform: scale(1.5); }
+.dot-rail.dense { max-height: calc(100dvh - 12rem); overflow-y: auto; overscroll-behavior: contain; }
+.dot-rail.dense button { flex-shrink: 0; } /* muchos subtítulos: el carril se desplaza solo, sin achicar los puntos */
 
 /* Menú "/" */
 .slash-menu {
