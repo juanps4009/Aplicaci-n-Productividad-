@@ -738,3 +738,66 @@ body:has(.pantalla:not(.hidden)) { overflow: hidden; }
 @media (max-width: 1023px) and (prefers-reduced-motion: reduce) {
   .bottom-nav, .qc-fab, #book-zone { transition: none; }
 }
+
+/* ---------- Rutina en lista: propuestas para elegir (A «Hoy primero», B «Semana en una línea») ----------
+   Sin barras altas ni cajas. Lo que se toca mide al menos 44 px aunque el dibujo sea más pequeño. */
+body[data-tab="routine"]:has(.rutina.lista) { --lado: 0px; }
+.rutina.lista { display: block; min-height: 0; max-width: 760px; }
+.rutina.lista .paseo { margin-bottom: 4px; }
+.rutina.lista .paseo .accion + .accion { margin-inline-start: 20px; }
+.rt-lista { list-style: none; margin: 0; padding: 0; }
+.rt-fila { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; column-gap: 6px; align-items: center; min-height: 60px; border-top: 1px solid var(--border); }
+.rt-chk, .rt-chk-hueco { width: 44px; height: 48px; margin-inline-start: -10px; }
+.rt-chk { padding: 0; display: grid; place-items: center; }
+.rt-chk span { width: 24px; height: 24px; display: grid; place-items: center; border: 2px solid var(--faint); border-radius: 7px; color: transparent; transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.rt-chk svg { width: 16px; height: 16px; }
+.rt-chk[aria-checked="true"] span { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.rt-chk:active span { transform: scale(0.9); }
+.rt-texto { min-width: 0; padding: 9px 0; }
+.rt-fila .rt-nombre { font-size: 1.0625rem; font-weight: 500; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 26px; }
+.rt-fila.nombre-abierto .rt-nombre { white-space: normal; overflow-wrap: break-word; }
+.rt-fila.hecha .rt-nombre { color: var(--muted); }
+.rt-cuando, .rt-racha { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rt-racha { white-space: nowrap; }
+.rt-fila.apagada .rt-texto, .rt-fila.apagada .rt-racha { opacity: 0.55; }
+.rt-aparte { margin: 22px 0 0; padding-bottom: 6px; font-size: var(--text-sm); font-weight: 700; color: var(--muted); }
+/* A: la semana en siete puntos discretos */
+.rt-puntos { display: flex; align-items: center; gap: 7px; height: 12px; margin-top: 5px; }
+.rt-puntos i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.rt-puntos .p-done { background: var(--accent); }
+.rt-puntos .p-miss { box-shadow: inset 0 0 0 1.5px var(--faint); }
+.rt-puntos .p-pending { box-shadow: inset 0 0 0 2px var(--accent); }
+.rt-puntos .p-future { width: 4px; height: 4px; margin-inline: 1.5px; background: var(--faint); }
+.rt-puntos .p-na { height: 1.5px; border-radius: 1px; background: var(--track); }
+.rt-puntos .es-hoy { outline: 1.5px solid var(--accent); outline-offset: 2px; }
+.rt-puntos .es-hoy:is(.p-pending, .p-na) { outline: 0; }
+/* B: siete círculos bajo las letras de los días */
+.rt-letras, .version-b .rt-siete { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); justify-items: center; }
+.rt-letras { padding: 2px 0 4px; font-size: var(--text-xs); font-weight: 600; color: var(--muted); }
+.rt-letras > span { display: none; }
+.rt-letras .hoy { color: var(--accent); }
+.version-b .rt-fila { display: block; min-height: 0; padding-top: 6px; }
+.version-b .rt-texto { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 4px 0 0; }
+.rt-dia { width: 100%; height: 44px; padding: 0; display: grid; place-items: center; }
+.rt-dia i { display: block; width: 22px; height: 22px; border-radius: 50%; box-shadow: inset 0 0 0 2px var(--faint); transition: transform var(--dur-fast) var(--ease-out); }
+.rt-dia.done i { background: var(--accent); box-shadow: none; }
+.rt-dia.miss i { box-shadow: inset 0 0 0 1.5px var(--track); }
+.rt-dia.hoy i { width: 26px; height: 26px; box-shadow: inset 0 0 0 2.5px var(--accent); }
+.rt-dia.hoy.done i { box-shadow: none; }
+.rt-dia.future i { width: 5px; height: 5px; background: var(--faint); box-shadow: none; }
+.rt-dia.na i { display: none; }
+button.rt-dia:active i { transform: scale(0.88); }
+.rt-dia.larga { grid-column: 1 / -1; display: flex; justify-content: flex-start; align-items: center; gap: 12px; padding-inline-start: calc((100% / 7 - 22px) / 2); }
+.rt-dia.larga span { font-size: var(--text-sm); color: var(--muted); }
+.rt-chk:focus-visible, .rt-dia:focus-visible, .rt-fila .rt-nombre:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: 8px; }
+@media (min-width: 1024px) {
+  .rutina.lista { padding-top: 6px; }
+  .rt-fila { min-height: 64px; }
+  .rt-fila .rt-nombre { font-size: 1.125rem; }
+  /* B en el computador: el nombre a la izquierda y la semana en la misma línea */
+  .version-b { --semana: min(448px, 56%); }
+  .version-b .rt-letras { grid-template-columns: minmax(0, 1fr) repeat(7, calc(var(--semana) / 7)); }
+  .version-b .rt-letras > span { display: block; }
+  .version-b .rt-fila { display: grid; grid-template-columns: minmax(0, 1fr) var(--semana); align-items: center; padding: 0; min-height: 56px; }
+  .version-b .rt-texto { padding: 8px 16px 8px 0; flex-direction: column; gap: 2px; }
+}

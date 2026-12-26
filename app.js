@@ -2606,10 +2606,56 @@ function rtVaciaHTML(now) {
     <div class="para-empezar"><p>Escribe cada cuánto y qué. Toca un ejemplo</p>${["cada día leer", "de lunes a viernes caminar", "cada domingo llamar a la familia"].map((x) => `<button type="button" data-action="rt-ejemplo">${x}</button>`).join("")}</div>
   </div>`;
 }
+/* Propuestas de rediseño (para elegir una): «a» = Hoy primero · «b» = Semana en una línea. Vacío = la cuadrícula actual. */
+const rtVersion = () => { try { return localStorage.getItem("prod.rtVersion") || ""; } catch { return ""; } };
+const RT_LETRAS = ["L", "M", "M", "J", "V", "S", "D"];
+const RT_PUNTO = { done: "hecho", miss: "no se hizo", pending: "hoy, sin marcar", future: "por venir", na: "no toca" };
+function rtChk(item, date, hecho, action, cuando) {
+  return `<button type="button" class="rt-chk" data-action="${action}" data-date="${date}" role="checkbox" aria-checked="${hecho}" aria-label="${esc(item.text)}, ${cuando}"><span>${homeSvg("check", 3)}</span></button>`;
+}
+const rtNombre = (item) => `<button type="button" class="rt-nombre" data-action="rt-nombre" aria-expanded="false" title="${esc(item.text)}">${esc(item.text)}</button>`;
+function rtPeriodo(item, s, now) { // fecha que marca lo semanal o mensual, y cómo se dice
+  const semanal = item.freq === "weekly", date = semanal ? s.dates[0] : s.dates[6] < now ? s.dates[6] : now;
+  return { date, cuando: semanal ? (s.current ? "esta semana" : "esa semana") : Routine.parseDate(date).toLocaleDateString("es", { month: "long" }) };
+}
+function rtListaHTML(now, s, filas, v) {
+  const pc = PC.matches, n = (r) => Routine.periodStreak(state.routine, r.item, now);
+  const seguidos = (r) => { const k = n(r); return k > 1 ? `<small class="rt-racha">${k} ${RT_SEGUIDOS[r.item.freq]}</small>` : ""; };
+  const iHoy = s.dates.indexOf(now);
+  const paseo = `<div class="paseo"><button type="button" data-action="rt-week-prev" aria-label="Semana anterior">${RT_ICONS.prev}</button><span id="routine-week-label" aria-live="polite">${rtRango(s.dates)}</span><button type="button" data-action="rt-week-next" aria-label="Semana siguiente" ${s.current ? "disabled" : ""}>${RT_ICONS.next}</button>${pc ? rtBoton("rt-add", "Añadir hábito") : ""}${rtBoton("rt-edit", "Editar")}</div>`;
+  let cuerpo;
+  if (v === "a") { // Hoy primero: lo que toca hoy arriba, con casilla; debajo del nombre, la semana en siete puntos
+    const puntos = (r) => `<span class="rt-puntos" role="img" aria-label="${r.cells.map((c, i) => `${Routine.DAY_NAME[i]}: ${RT_PUNTO[c]}`).join(", ")}">${r.cells.map((c, i) => `<i class="p-${c}${i === iHoy ? " es-hoy" : ""}"></i>`).join("")}</span>`;
+    const fila = (r, apagada) => {
+      const diario = r.item.freq === "daily", per = !diario && rtPeriodo(r.item, s, now);
+      const hecho = diario ? r.cells[iHoy] === "done" : r.done;
+      const chk = !s.current ? "" : diario ? (apagada ? `<span class="rt-chk-hueco"></span>` : rtChk(r.item, now, hecho, "rt-cell", "hoy")) : rtChk(r.item, per.date, hecho, "rt-per-toggle", per.cuando);
+      const debajo = diario ? puntos(r) : `<small class="rt-cuando">${capital(per.cuando)}</small>`;
+      return `<li class="rt-fila${apagada ? " apagada" : ""}${hecho ? " hecha" : ""}" data-id="${esc(r.item.id)}">${chk}<div class="rt-texto">${rtNombre(r.item)}${debajo}</div>${seguidos(r)}</li>`;
+    };
+    const toca = filas.filter((r) => r.item.freq !== "daily" || !s.current || r.cells[iHoy] !== "na"), notoca = s.current ? filas.filter((r) => r.item.freq === "daily" && r.cells[iHoy] === "na") : [];
+    cuerpo = `<ul class="rt-lista a">${toca.map((r) => fila(r, false)).join("")}</ul>${notoca.length ? `<h3 class="rt-aparte">Hoy no toca</h3><ul class="rt-lista a">${notoca.map((r) => fila(r, true)).join("")}</ul>` : ""}`;
+  } else { // Semana en una línea: el nombre y siete círculos bajo las letras de los días; se toca el de hoy (o un día pasado)
+    const letras = `<div class="rt-letras" aria-hidden="true"><span></span>${RT_LETRAS.map((l, i) => `<b${i === iHoy ? " class=\"hoy\"" : ""}>${l}</b>`).join("")}</div>`;
+    const circulo = (r, c, i) => c === "na" ? `<span class="rt-dia na"></span>` : c === "future" ? `<span class="rt-dia future"><i></i></span>`
+      : `<button type="button" class="rt-dia ${c}${i === iHoy ? " hoy" : ""}" data-action="rt-cell" data-date="${s.dates[i]}" role="checkbox" aria-checked="${c === "done"}" aria-label="${esc(r.item.text)}, ${i === iHoy ? "hoy" : `${Routine.DAY_NAME[i]} ${Number(s.dates[i].slice(8))}`}: ${RT_PUNTO[c]}"><i></i></button>`;
+    const fila = (r) => {
+      if (r.item.freq === "daily") return `<li class="rt-fila" data-id="${esc(r.item.id)}"><div class="rt-texto">${rtNombre(r.item)}${seguidos(r)}</div><div class="rt-siete">${r.cells.map((c, i) => circulo(r, c, i)).join("")}</div></li>`;
+      const per = rtPeriodo(r.item, s, now);
+      return `<li class="rt-fila periodo" data-id="${esc(r.item.id)}"><div class="rt-texto">${rtNombre(r.item)}${seguidos(r)}</div><div class="rt-siete"><button type="button" class="rt-dia larga ${r.done ? "done" : "pending"}" data-action="rt-per-toggle" data-date="${per.date}" role="checkbox" aria-checked="${r.done}" aria-label="${esc(r.item.text)}, ${per.cuando}"><i></i><span>${r.done ? "Hecho" : "Una vez"} ${per.cuando}</span></button></div></li>`;
+    };
+    cuerpo = `${letras}<ul class="rt-lista b">${filas.map(fila).join("")}</ul>`;
+  }
+  const comentario = s.review ? `<section class="comentario" aria-label="Comentario de la semana"><h3>Comentario de la semana</h3><p>${esc(s.review.text)}</p>${s.review.by ? `<small>${esc(s.review.by)}</small>` : ""}</section>` : "";
+  return `<div class="rutina lista version-${v}">${paseo}${filas.length ? cuerpo : `<p class="sin-datos">Esa semana aún no tenías hábitos.</p>`}${comentario}</div>`;
+}
+
 function rtSemanaHTML(now) {
   const s = Routine.weekStats(state.routine, state.routineWeek || Routine.weekKey(now), now), pc = PC.matches;
   const diarios = s.daily.filter((r) => s.current || r.cells.some((c) => c !== "na")); // en una semana vieja, solo los que ya existían
   const filas = [...diarios, ...s.weekly, ...s.monthly], faltan = rtFaltan(now);
+  const v = rtVersion();
+  if (v === "a" || v === "b") return rtListaHTML(now, s, filas, v);
   const paseo = `<div class="paseo"><button type="button" data-action="rt-week-prev" aria-label="Semana anterior">${RT_ICONS.prev}</button><span id="routine-week-label" aria-live="polite">${rtRango(s.dates)}</span><button type="button" data-action="rt-week-next" aria-label="Semana siguiente" ${s.current ? "disabled" : ""}>${RT_ICONS.next}</button>${pc ? "" : rtBoton("rt-edit", "Editar")}</div>`;
   const tablero = `<div class="tablero">${rtFranja(s.dates, now)}${rtDias(s.dates, now)}${filas.map((r) => rtPauta(r.item, s, now, r)).join("") || `<p class="sin-datos">Esa semana aún no tenías hábitos.</p>`}</div>`;
   const comentario = s.review ? `<section class="comentario" aria-label="Comentario de la semana"><h3>Comentario de la semana</h3><p>${esc(s.review.text)}</p>${s.review.by ? `<small>${esc(s.review.by)}</small>` : ""}</section>`
@@ -2716,7 +2762,7 @@ $("#routine-body").addEventListener("click", (e) => {
     case "rt-nombre": { // nombre largo: en una línea; al tocarlo se ve completo
       const abierto = btn.getAttribute("aria-expanded") !== "true";
       btn.setAttribute("aria-expanded", String(abierto));
-      btn.closest(".pauta")?.classList.toggle("nombre-abierto", abierto);
+      btn.closest(".pauta, .rt-fila")?.classList.toggle("nombre-abierto", abierto);
       break;
     }
     case "rt-toggle": case "rt-cell": case "rt-per-toggle": { // un toque marca o desmarca, hoy o un día que se olvidó
