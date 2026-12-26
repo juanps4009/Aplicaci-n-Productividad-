@@ -136,5 +136,93 @@ for (const a of [['ver'], ['revisar'], ['exportar'], ['hoy'], ['oportunidades']]
 assert((await run(['ayuda'], {})).includes('node herramientas/rutina.mjs') && (await run(['ayuda'], {})).includes('PENDIENTES_CODIGO'));
 ok('el código se toma de PENDIENTES_CODIGO o del archivo local, se valida y nunca se imprime; con otro código no se ve nada');
 
+// ---- resúmenes de libros (datos de ejemplo): la app guarda cada libro como un registro «books» con su id (sin «rt:»)
+{
+  const RT = require('../richtext.js');
+  const { parseDoc, formatDoc, parseInline } = await import('../herramientas/resumen-texto.mjs');
+  const appBook = async (b) => { await base.fetch(SERVER + '/space/sync', { method: 'POST', body: JSON.stringify({ space, since: 0, records: [{ id: b.id, col: 'books', updatedAt: b.updatedAt, deleted: 0, data: await Sync.encryptText(key, JSON.stringify(b), b.id + '|books') }] }) }); };
+  const bookRow = async (id) => { const r = rows().find((x) => x.id === id); return r.deleted ? null : JSON.parse(await Sync.decryptText(key, r.data, id + '|books')); };
+  // libros que ya estaban en la app: uno libre con texto, uno por bloques con cuadros llenos y uno por bloques vacío
+  const libre = { id: 'bk1', title: 'Libro de prueba', author: 'Autora Uno', template: 'free', ideas: '', notes: '', quotes: '', conclusion: '', collapsed: false, reading: 'reading', chapter: 2,
+    doc: [{ id: 'd1', type: 'h1', text: 'Capítulo 1' }, { id: 'd2', type: 'p', text: 'Idea vieja', marks: [{ s: 0, e: 4, b: 1 }] }], updatedAt: clock };
+  const bloques = { id: 'bk2', title: 'Otro libro', author: 'Autor Dos', template: 'blocks', ideas: 'Una idea', notes: '', quotes: '', conclusion: '', doc: [], updatedAt: clock };
+  const vacio = { id: 'bk3', title: 'Libro vacío por bloques', author: '', template: 'blocks', ideas: '', notes: '', quotes: '', conclusion: '', doc: [], updatedAt: clock };
+  for (const b of [libre, bloques, vacio]) await appBook(b);
+  const before = rows().length, rutinaAntes = await cli('exportar'), opAntes = await cli('oportunidades', '--todas', '--json'), tareasAntes = JSON.parse(await cli('hoy', '--json')).tareas;
+
+  // el formato: bloques, negrita, colores, resaltado, subrayado, tamaños, alineación y signos escapados; ida y vuelta sin pérdidas
+  const muestra = ['# Capítulo 2 {centro}', '## Ideas', 'Texto con **negrita**, [rojo grande]{rojo grande} y [marcado]{resaltado=amarillo subrayado=#123456}.',
+    '- Lista con [**neg** morada]{morado}', '> Una cita {derecha}', '\\- no es lista', 'Signos \\* \\[ \\] \\{ \\} \\\\ y [chico]{pequeño} [enorme]{tamaño=enorme}', ''].join('\r\n');
+  const doc = parseDoc(muestra);
+  assert.deepStrictEqual(doc.map((b) => b.type), ['h1', 'h2', 'p', 'ul', 'quote', 'p', 'p']);
+  assert.deepStrictEqual(doc[0], { type: 'h1', text: 'Capítulo 2', align: 'center' }); assert.strictEqual(doc[4].align, 'right');
+  assert.deepStrictEqual(doc[2].marks, [{ s: 10, e: 17, b: 1 }, { s: 19, e: 30, c: '#dc2626', z: 1 }, { s: 33, e: 40, h: '#ca8a04', u: '#123456' }]);
+  assert.deepStrictEqual(doc[3].marks, [{ s: 10, e: 13, b: 1, c: '#9333ea' }, { s: 13, e: 20, c: '#9333ea' }]);
+  assert.strictEqual(doc[5].text, '- no es lista'); assert.strictEqual(doc[6].text, 'Signos * [ ] { } \\ y chico enorme');
+  assert.deepStrictEqual(doc[6].marks, [{ s: 21, e: 26, z: -1 }, { s: 27, e: 33, z: 2 }]);
+  assert.deepStrictEqual(parseDoc(formatDoc(doc)), doc); // lo que se lee de vuelta es lo mismo que se guardó
+  doc.forEach((b) => assert.deepStrictEqual(RT.clean(b.text, b.marks), b.marks || [])); // tramos válidos para la app
+  assert.throws(() => parseInline('**sin cerrar'), /negrita/); assert.throws(() => parseInline('[x]{fucsia}'), /color desconocido/);
+  assert.throws(() => parseInline('[x]{tamaño=gigante}'), /tamaño desconocido/); assert.throws(() => parseInline('[x] sin formato'), /falta el formato/);
+
+  // agregar a un libro libre: el texto va al final, lo anterior y los demás campos (lectura, autor) no cambian
+  writeFileSync(join(tmp, 'resumen.md'), muestra);
+  clock += 1000; out = await cli('resumen', 'agregar', '--libro', 'libro de prueba', '--archivo', join(tmp, 'resumen.md'));
+  assert(out.includes('Agregado al final de «Libro de prueba»: 7 bloque(s); ahora tiene 9') && out.includes('Guardado en el servidor'));
+  let b1 = await bookRow('bk1');
+  assert.deepStrictEqual(b1.doc.slice(0, 2), libre.doc); assert.deepStrictEqual(b1.doc.slice(2).map(({ id, ...x }) => x), doc);
+  assert(b1.doc.every((x) => x.id) && new Set(b1.doc.map((x) => x.id)).size === 9);
+  assert.strictEqual(b1.template, 'free'); assert.strictEqual(b1.author, 'Autora Uno'); assert.strictEqual(b1.reading, 'reading'); assert.strictEqual(b1.chapter, 2); assert(b1.updatedAt > libre.updatedAt);
+  assert.strictEqual(rows().length, before); // no crea registros nuevos…
+  assert.deepStrictEqual(await bookRow('bk2'), bloques); assert.deepStrictEqual(await bookRow('bk3'), vacio); // …ni toca los otros libros
+  // leerlo de vuelta
+  out = await cli('resumen', 'ver', '--libro', 'Libro de prueba');
+  assert(out.startsWith('Libro de prueba — Autora Uno (plantilla libre, 9 bloque(s))') && out.includes('# Capítulo 1\n**Idea** vieja\n# Capítulo 2 {centro}') && out.includes('[rojo grande]{rojo grande}'));
+  const vj = JSON.parse(await cli('resumen', 'ver', '--libro', 'Libro de prueba', '--json')); assert.strictEqual(vj.plantilla, 'libre'); assert.strictEqual(vj.bloques.length, 9);
+  clock += 1000; await cli('resumen', 'agregar', '--libro', 'Libro de prueba', '--texto', 'Otra línea'); assert.strictEqual((await bookRow('bk1')).doc.at(-1).text, 'Otra línea');
+
+  // libro nuevo: se crea con título, autor y plantilla libre
+  clock += 1000; out = await cli('resumen', 'agregar', '--libro', 'Libro nuevo de ejemplo', '--autor', 'Autor Tres', '--texto', '## Parte 1');
+  assert(out.includes('Resumen nuevo: «Libro nuevo de ejemplo» — Autor Tres (plantilla libre) con 1 bloque(s).'));
+  const nr = rows().filter((r) => r.col === 'books' && !r.id.startsWith('rt:') && !['bk1', 'bk2', 'bk3'].includes(r.id)); assert.strictEqual(nr.length, 1); assert(nr[0].data.startsWith('e1:'));
+  const nb = await bookRow(nr[0].id);
+  assert.deepStrictEqual({ title: nb.title, author: nb.author, template: nb.template, ideas: nb.ideas, notes: nb.notes, quotes: nb.quotes, conclusion: nb.conclusion, collapsed: nb.collapsed },
+    { title: 'Libro nuevo de ejemplo', author: 'Autor Tres', template: 'free', ideas: '', notes: '', quotes: '', conclusion: '', collapsed: false });
+  assert.deepStrictEqual(nb.doc.map(({ id, ...x }) => x), [{ type: 'h2', text: 'Parte 1' }]);
+
+  // por bloques: vacío pasa a libre; con cuadros escritos no se cambia sin --forzar-libre (y los cuadros se conservan)
+  clock += 1000; out = await cli('resumen', 'agregar', '--libro', 'Libro vacío por bloques', '--autor', 'Autora Cuatro', '--texto', 'Hola');
+  assert(out.includes('pasó a la plantilla libre') && out.includes('autor: Autora Cuatro'));
+  const b3 = await bookRow('bk3'); assert.strictEqual(b3.template, 'free'); assert.strictEqual(b3.author, 'Autora Cuatro');
+  await assert.rejects(cli('resumen', 'agregar', '--libro', 'Otro libro', '--texto', 'x'), /plantilla por bloques[\s\S]*--forzar-libre/); assert.deepStrictEqual(await bookRow('bk2'), bloques);
+  clock += 1000; out = await cli('resumen', 'agregar', '--libro', 'Otro libro', '--autor', 'Otro nombre', '--texto', 'x', '--forzar-libre');
+  const b2 = await bookRow('bk2'); assert.strictEqual(b2.template, 'free'); assert.strictEqual(b2.ideas, 'Una idea'); assert.strictEqual(b2.author, 'Autor Dos'); // el autor que ya tenía no se cambia
+
+  // cambiar un bloque ya guardado: mismo id y lugar, sin duplicar; lo demás queda igual
+  { const antes = await bookRow('bk1'), i = antes.doc.findIndex((x) => x.text.startsWith('Lista con'));
+    clock += 1000; out = await cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'lista con', '--texto', '- [Lista cambiada]{resaltado=amarillo} y más');
+    assert(out.includes(`Cambiado el bloque ${i + 1}`) && out.includes('ahora: - [Lista cambiada]{resaltado=amarillo} y más'));
+    const ahora = await bookRow('bk1'); assert.strictEqual(ahora.doc.length, antes.doc.length);
+    assert.deepStrictEqual(ahora.doc[i], { id: antes.doc[i].id, type: 'ul', text: 'Lista cambiada y más', marks: [{ s: 0, e: 14, h: '#ca8a04' }] });
+    ahora.doc.forEach((x, j) => { if (j !== i) assert.deepStrictEqual(x, antes.doc[j]); });
+    clock += 1000; await cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Una cita', '--texto', '> Cita nueva {derecha}');
+    assert.deepStrictEqual((await bookRow('bk1')).doc.find((x) => x.text === 'Cita nueva').align, 'right');
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'no hay', '--texto', 'x'), /ningún bloque que empiece/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Cap', '--texto', 'x'), /hay 2 bloques/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Otra línea', '--texto', 'a\nb'), /un solo bloque/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--texto', 'x'), /Falta --empieza/);
+    await assert.rejects(cli('resumen', 'cambiar', '--libro', 'Libro de prueba', '--empieza', 'Otra'), /Falta --archivo o --texto/); }
+
+  // errores y lista
+  await assert.rejects(cli('resumen', 'ver', '--libro', 'No existe'), /No hay ningún resumen/); await assert.rejects(cli('resumen', 'agregar', '--texto', 'x'), /Falta --libro/);
+  await assert.rejects(cli('resumen', 'agregar', '--libro', 'Libro de prueba'), /Falta --archivo o --texto/); await assert.rejects(cli('resumen', 'agregar', '--libro', 'Libro de prueba', '--texto', '  '), /vacío/);
+  await assert.rejects(cli('resumen', 'agregar', '--libro', 'libro', '--texto', 'x'), /coincide con varios/); await assert.rejects(cli('resumen', 'borrar', '--libro', 'x'), /resumen agregar/);
+  await assert.rejects(cli('resumen', 'agregar', '--libro', 'Libro de prueba', '--texto', '[x]{fucsia}'), /Línea 1: color desconocido/);
+  out = await cli('resumenes'); assert(out.includes('- Libro de prueba — Autora Uno (libre)') && out.includes('- Otro libro — Autor Dos (libre)'));
+  assert.strictEqual(await cli('exportar'), rutinaAntes); assert.strictEqual(await cli('oportunidades', '--todas', '--json'), opAntes); assert.deepStrictEqual(JSON.parse(await cli('hoy', '--json')).tareas, tareasAntes); // rutina, oportunidades y tareas siguen igual
+  for (const a of [['resumenes'], ['resumen', 'ver', '--libro', 'Libro de prueba']]) assert(!(await cli(...a)).includes(code));
+  ok('resumen agregar / ver y resumenes: añade al final en plantilla libre (con formato), crea el libro si no existe y no toca lo demás');
+}
+
 rmSync(tmp, { recursive: true, force: true });
 console.log('todas las pruebas del programa de escritorio pasan');
