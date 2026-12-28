@@ -26,7 +26,7 @@ const assert = require('assert');
 
   // libros: lista compacta
   await p.click('.nav-btn[data-tab=books]');
-  await p.setViewportSize({width:390,height:800}); assert.strictEqual(await p.locator('#page-title').innerText(),'Viejo'); await p.click('#ver-estante'); assert(await p.locator('#book-read:visible').count()===0); assert(await p.locator('#book-list .blk').count()===0); ok('lista no muestra contenido');
+  await p.setViewportSize({width:390,height:800}); assert.strictEqual(await p.locator('#page-title').innerText(),'Viejo'); await p.click('#open-settings'); await p.click('#ver-estante'); assert(await p.locator('#book-read:visible').count()===0); assert(await p.locator('#book-list .blk').count()===0); ok('lista no muestra contenido');
   assert((await p.locator('.book-row-author').innerText())==='Autor A'); ok('autor pequeño bajo el título');
   await p.screenshot({path:'' + require('os').tmpdir() + '/v5-list.png'});
   await p.click('.book-open');
@@ -36,7 +36,7 @@ const assert = require('assert');
   await p.click('.pie-libro [data-action=edit]'); await p.click('#book-back'); assert(await p.locator('#book-page.hidden').count()===1); ok('volver');
 
   // crear libro nuevo
-  await p.click('#ver-estante'); await p.click('#new-book');
+  await p.click('#open-settings'); await p.click('#ver-estante'); await p.click('#new-book');
   assert(await p.locator('#book-page:not(.hidden) [data-field=title]').count()===1); ok('nuevo libro abre página en edición');
   await p.fill('[data-field=title]','Hábitos atómicos'); await p.fill('[data-field=author]','James Clear');
   await p.click('[data-action=template][data-value=free]'); await p.click('#book-detail .editor .blk');
@@ -54,7 +54,7 @@ const assert = require('assert');
   assert(await p.locator('#book-page:not(.hidden) .editor .blk').count()>=3);
   await p.click('[data-action=done]');
   assert(await p.locator('#book-page.hidden').count()===1 && await p.locator('#book-read .blk').count()>10); ok('cancelar edición vuelve a la vista');
-  await p.click('#ver-estante');
+  await p.click('#open-settings'); await p.click('#ver-estante');
   assert(await p.locator('.book-card').count()===2); ok('lista con 2 libros');
   // eliminar
   await p.click('.book-card:has-text("Hábitos") .book-open');
@@ -63,7 +63,7 @@ const assert = require('assert');
   await p.click('#confirm-ok');
   assert(await p.locator('.book-card').count()===1 && await p.locator('#book-page.hidden').count()===1); ok('eliminar desde la página');
   // nuevo + cancelar
-  await p.click('#ver-estante'); await p.click('#new-book'); await p.click('[data-action=done]');
+  await p.click('#open-settings'); await p.click('#ver-estante'); await p.click('#new-book'); await p.click('[data-action=done]');
   assert(await p.locator('.book-card').count()===1 && await p.locator('#book-page.hidden').count()===1); ok('cancelar nuevo');
   await p.reload();
   assert(await p.locator('.book-card').count()===1); ok('persiste');
