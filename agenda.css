@@ -735,3 +735,13 @@ body[data-tab="routine"]:has(.rutina.lista) { --lado: 0px; }
 .rt-dia.na i { width: 8px; height: 1.5px; border-radius: 1px; background: var(--track); box-shadow: none; }
 button.rt-dia:active i { transform: scale(0.88); }
 .rt-dia:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; border-radius: 8px; }
+
+/* ---------- Menú que se puede recortar y lectura sin filas encima (diciembre de 2026) ---------- */
+.nav-btn[hidden] { display: none !important; }
+.acciones-libro .accion { display: block; width: 100%; min-height: 52px; padding: 0; border-top: 1px solid var(--border); text-align: start; }
+@media (max-width: 1023px) {
+  /* La única fila sobre el menú es el paso entre capítulos; lo que pasa por debajo no asoma */
+  #book-zone::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 48px; background: var(--bg); }
+  #book-zone.en-estante { position: static; }
+  #book-zone.en-estante::after { content: none; }
+}

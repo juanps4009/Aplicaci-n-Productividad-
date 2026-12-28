@@ -143,6 +143,14 @@
     </div>
   </div>
 
+  <!-- Celular, leyendo: acciones del libro -->
+  <div id="book-actions" class="sheet-backdrop hidden">
+    <div class="sheet ficha" role="dialog" aria-labelledby="book-actions-title">
+      <header><h2 id="book-actions-title"></h2><button type="button" id="book-actions-close" class="icon-btn" aria-label="Cerrar">✕</button></header>
+      <div id="book-actions-body" class="acciones-libro"></div>
+    </div>
+  </div>
+
   <!-- AJUSTES -->
   <div id="settings" class="sheet-backdrop pantalla hidden">
     <div class="sheet" role="dialog" aria-label="Ajustes">
@@ -160,6 +168,11 @@
               <button type="button" role="radio" aria-checked="false" data-value="dot"><span>Punto</span></button>
               <button type="button" role="radio" aria-checked="false" data-value="border"><span>Borde</span></button>
             </div></div>
+        </section>
+
+        <section aria-labelledby="set-menu-title">
+          <h3 id="set-menu-title">Secciones en el menú</h3>
+          <div id="set-menu"></div>
         </section>
 
         <section aria-labelledby="set-av-title">

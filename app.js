@@ -170,6 +170,7 @@ function applyTheme() {
   const dark = state.settings.theme === "dark";
   document.documentElement.dataset.theme = state.settings.theme;
   document.body.dataset.prioridad = PRIO_STYLES.includes(state.settings.priorityStyle) ? state.settings.priorityStyle : "bold";
+  aplicaMenu();
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.content = dark ? "#13161b" : "#ffffff";
 }
@@ -191,6 +192,18 @@ function askConfirm(message, okLabel = "Eliminar") {
 /* ---------- Navegación ---------- */
 const EJEMPLOS = { routine: "cada día leer", work: "cobré 50 mil a Ana" }; // lo que propone «Anotar» en cada sección
 const TITLES = { home: "Inicio", tasks: "Pendientes", routine: "Rutina", work: "Trabajo", books: "Resúmenes" };
+/* Secciones que se pueden quitar del menú en Ajustes. Solo se esconde el botón: los datos no se tocan,
+   y los enlaces que llevan a esa sección siguen funcionando. Siempre queda al menos una. */
+function seccionesOcultas() {
+  const ocultas = (Array.isArray(state.settings.hiddenTabs) ? state.settings.hiddenTabs : []).filter((t) => Object.hasOwn(TITLES, t));
+  return ocultas.length < Object.keys(TITLES).length ? ocultas : [];
+}
+function aplicaMenu() {
+  const ocultas = seccionesOcultas();
+  $$(".nav-btn").forEach((b) => { b.hidden = ocultas.includes(b.dataset.tab); });
+}
+function primeraVisible() { return Object.keys(TITLES).find((t) => !seccionesOcultas().includes(t)); }
+
 function showTab(tab) {
   if (!TITLES[tab]) tab = "tasks";
   state.tab = tab;
@@ -771,6 +784,11 @@ function renderSettings() {
     });
   });
   $("#theme-switch").setAttribute("aria-checked", String(state.settings.theme === "dark"));
+  const ocultas = seccionesOcultas();
+  $("#set-menu").innerHTML = Object.entries(TITLES).map(([tab, nombre]) => {
+    const on = !ocultas.includes(tab), unica = on && ocultas.length === Object.keys(TITLES).length - 1;
+    return `<div class="par"><h4 id="lbl-menu-${tab}">${nombre}</h4><button class="sino" type="button" role="switch" data-seccion="${tab}" aria-checked="${on}" aria-labelledby="lbl-menu-${tab}"${unica ? " disabled" : ""}><span data-v="true">Sí</span><span data-v="false">No</span></button></div>`;
+  }).join("");
 
   const hasNotif = "Notification" in window;
   const permDenied = hasNotif && Notification.permission === "denied";
@@ -809,7 +827,25 @@ function renderSettings() {
 
 function abreAjustes() { codeShown = false; renderSettings(); abrePantalla("#settings"); }
 function abreDispositivos() { abreAjustes(); $("#sync-card").scrollIntoView({ block: "start" }); }
-$("#open-settings").addEventListener("click", abreAjustes);
+/* Celular, leyendo un libro: las acciones del libro viven en este mismo botón, junto a Ajustes (abajo tapaban el texto) */
+const conMenuDeLibro = () => !PC.matches && state.tab === "books" && !state.shelf && !capas.includes("#settings") && !capas.includes("#claude-sheet") && !!libroActual();
+$("#open-settings").addEventListener("click", () => {
+  if (!conMenuDeLibro()) return abreAjustes();
+  const b = libroActual(), r = Reading.info(b);
+  const fila = (attrs, texto) => `<button type="button" class="accion" ${attrs}>${texto}</button>`;
+  $("#book-actions-title").textContent = b.title || "Sin título";
+  $("#book-actions-body").innerHTML = (r.status === "reading" ? fila(`data-action="cap-edit" data-n="${r.chapter}"`, "Escribir resumen") + fila('data-action="cap-leido"', "Ya lo leí") : "")
+    + fila('id="ver-estante" data-action="estante"', "Mis libros") + fila('data-action="ajustes"', "Ajustes");
+  openSheet("#book-actions");
+});
+$("#book-actions").addEventListener("click", (e) => {
+  if (e.target === $("#book-actions") || e.target.closest("#book-actions-close")) return closeSheet("#book-actions");
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  closeSheet("#book-actions");
+  if (btn.dataset.action === "ajustes") abreAjustes();
+  else onBookClick(e);
+});
 $("#open-sync").addEventListener("click", () => { // la línea de conexión: reintenta si falló; si no, lleva a «Tus dispositivos»
   if (redActual() !== "error") return abreDispositivos();
   syncInfo = { kind: "busy", text: "", at: 0 };
@@ -829,6 +865,21 @@ $$(".seg[data-setting]").forEach((seg) => seg.addEventListener("click", (e) => {
   renderSettings();
   renderTasks();
 }));
+
+$("#set-menu").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-seccion]");
+  if (!b || b.disabled) return;
+  const tab = b.dataset.seccion, visible = b.getAttribute("aria-checked") === "true";
+  const op = e.target.closest("[data-v]");
+  if (op && op.dataset.v === String(visible)) return; // tocar la opción que ya está puesta no la cambia
+  const ocultas = seccionesOcultas().filter((t) => t !== tab);
+  state.settings.hiddenTabs = visible ? [...ocultas, tab] : ocultas;
+  save(KEYS.settings, state.settings);
+  aplicaMenu();
+  if (visible && state.tab === tab) showTab(primeraVisible());
+  renderSettings();
+  $(`#set-menu [data-seccion="${tab}"]`)?.focus({ preventScroll: true });
+});
 
 $("#theme-switch").addEventListener("click", (e) => {
   if (yaEsta(e)) return;
@@ -2039,19 +2090,32 @@ function recorridoHTML(b) {
   const r = Reading.info(b), n = capDesde(b), hay = Reading.chapters(libroNotas(b)).list.length > 0;
   if (!hay && (r.status !== "reading" || b.template === "free")) return ""; // nada que recorrer
   if (!tieneTira(b)) return capitulosLibreHTML(b);
+  if (!PC.matches) return capitulosTextoHTML(b); // en el celular se lee «Capítulo 1 de 2», no unas rayitas
   return `<div class="recorrido"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${n <= 1 ? " disabled" : ""}>${RT_ICONS.prev}</button><div class="tira" data-tira role="slider" tabindex="0" aria-label="Leer desde el capítulo" aria-valuemin="1" aria-valuemax="${r.chapters}" aria-valuenow="${n}">${tiraTrazos(b, n)}</div><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${n >= r.chapters ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
 }
 /* Hoja libre sin total de capítulos: se pasa de un capítulo escrito al siguiente («Capítulo 1», «Capítulo 2»…, los que haya) */
 const capsLibre = (b) => (b.template === "free" ? Reading.chapters(libroNotas(b)).list.map((c) => c.n) : []);
+const flechasHTML = (cls, texto, primero, ultimo, datos = "") => `<div class="recorrido ${cls}"${datos}><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${primero ? " disabled" : ""}>${RT_ICONS.prev}</button><p class="cap-actual" aria-live="polite">${texto}</p><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${ultimo ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
+/* El que dice la barra en un libro por bloques: el que elegiste; si no, en el que vas (el mismo del encabezado) */
+const capEnBarra = (b) => { const r = Reading.info(b); return state.cap || (r.status === "reading" ? r.chapter : capDesde(b)); };
+/* Celular con total de capítulos. En la hoja libre las flechas van por los capítulos escritos; en bloques, de uno en uno */
+function capitulosTextoHTML(b) {
+  const total = Reading.info(b).chapters;
+  if (b.template !== "free") { const n = capEnBarra(b); return flechasHTML("texto", `Capítulo ${n} de ${total}`, n <= 1, n >= total); }
+  const ns = capsLibre(b);
+  if (!ns.length) return "";
+  const n = ns.includes(state.cap) ? state.cap : ns[0], i = ns.indexOf(n);
+  return flechasHTML("texto sigue", `Capítulo ${n} de ${total}`, i <= 0, i >= ns.length - 1, ` data-total="${total}"`);
+}
 function capitulosLibreHTML(b) {
   const ns = capsLibre(b);
   if (ns.length < 2) return "";
-  const n = ns.includes(state.cap) ? state.cap : ns[0], i = ns.indexOf(n);
-  return `<div class="recorrido sin-total" data-caps="${ns.join(",")}"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${i <= 0 ? " disabled" : ""}>${RT_ICONS.prev}</button><p class="cap-actual" aria-live="polite">Capítulo ${n}</p><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${i >= ns.length - 1 ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
+  const n = ns.includes(state.cap) ? state.cap : ns[0], i = ns.indexOf(n), de = PC.matches ? "" : ns[ns.length - 1];
+  return `<div class="recorrido sin-total sigue" data-total="${de}" data-caps="${ns.join(",")}"><button type="button" data-action="cap-prev" aria-label="Capítulo anterior"${i <= 0 ? " disabled" : ""}>${RT_ICONS.prev}</button><p class="cap-actual" aria-live="polite">Capítulo ${n}${de ? ` de ${de}` : ""}</p><button type="button" data-action="cap-next" aria-label="Capítulo siguiente"${i >= ns.length - 1 ? " disabled" : ""}>${RT_ICONS.next}</button></div>`;
 }
 /* El capítulo de al lado: con total, el número siguiente; en una hoja libre sin total, el próximo capítulo escrito */
 function capVecino(b, paso) {
-  if (tieneTira(b)) return capDesde(b) + paso;
+  if (tieneTira(b) && (PC.matches || b.template !== "free")) return (PC.matches ? capDesde(b) : capEnBarra(b)) + paso;
   const ns = capsLibre(b), i = ns.indexOf(ns.includes(state.cap) ? state.cap : ns[0]);
   return ns[Math.min(ns.length - 1, Math.max(0, i + paso))] || 1;
 }
@@ -2162,9 +2226,12 @@ function renderBookView() {
   $("#book-read").classList.toggle("hidden", !!b && !pc && state.shelf);
   $("#book-read").innerHTML = b ? bookReadHTML(b, pc) : `<article class="lectura cerrado"><p class="grande">Con una frase por capítulo basta para recordar un libro.</p><button type="button" id="new-book" class="lleno" data-action="bk-add">Añadir el libro que lees</button></article>`;
   const zona = $("#book-zone"), r = b && Reading.info(b), otros = books.length - 1;
-  zona.classList.toggle("hidden", pc || !b);
+  // abajo, en el celular, solo el paso entre capítulos; escribir, «Ya lo leí» y «Mis libros» están en el botón de arriba
   zona.innerHTML = pc || !b ? "" : state.shelf ? `<div class="hacer"><button type="button" id="new-book" class="accion" data-action="bk-add">Nuevo libro</button><button type="button" class="accion quieta" data-action="estante">Volver al libro</button></div>`
-    : `${recorridoHTML(b)}<div class="hacer">${r.status === "reading" ? `<button type="button" class="accion" data-action="cap-edit" data-n="${r.chapter}">Escribir resumen</button><button type="button" class="accion" data-action="cap-leido">Ya lo leí</button>` : ""}<button type="button" class="accion quieta" id="ver-estante" data-action="estante">${otros ? cuantas(otros, "libro más", "libros más") : "Mis libros"}</button></div>`;
+    : recorridoHTML(b);
+  zona.classList.toggle("hidden", !zona.innerHTML);
+  zona.classList.toggle("en-estante", !!state.shelf);
+  $("#open-settings").setAttribute("aria-label", !pc && b && !state.shelf && state.tab === "books" ? "Opciones del libro y ajustes" : "Ajustes");
   if (sitio) { const t = $(`#book-read [data-cap-texto="${sitio[0]}"]`); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(sitio[1], sitio[2]); } }
   updateActiveDots();
   if (state.tab !== "books") return;
@@ -2318,7 +2385,7 @@ function persistBooks() { commitBooks(); renderBooks(); }
 /* Punto activo del carril: el último título que ya pasó por la parte alta de la pantalla */
 /* En la hoja libre sin total, «Capítulo N» sigue al capítulo que estás leyendo */
 function updateCapActual() {
-  const nav = document.querySelector(".recorrido.sin-total"), b = nav && libroActual();
+  const nav = document.querySelector(".recorrido.sigue"), b = nav && libroActual();
   if (!b) return;
   const notas = libroNotas(b), caps = Reading.chapters(notas).list;
   let cur = null;
@@ -2326,8 +2393,8 @@ function updateCapActual() {
   if (cur === null || cur === state.cap) return;
   state.cap = cur;
   const ns = caps.map((c) => c.n), i = ns.indexOf(cur);
-  document.querySelectorAll(".recorrido.sin-total").forEach((r) => {
-    r.querySelector(".cap-actual").textContent = `Capítulo ${cur}`;
+  document.querySelectorAll(".recorrido.sigue").forEach((r) => {
+    r.querySelector(".cap-actual").textContent = `Capítulo ${cur}${r.dataset.total ? ` de ${r.dataset.total}` : ""}`;
     r.querySelector("[data-action=cap-prev]").disabled = i <= 0;
     r.querySelector("[data-action=cap-next]").disabled = i >= ns.length - 1;
   });
@@ -2989,7 +3056,7 @@ if (!state.settings.homeIntro) {
   state.settings.homeIntro = 1;
   if (localStorage.getItem(KEYS.tab) && (state.tasks.length || state.routine.length || state.work.length)) state.tab = "home";
 }
-showTab(state.tab);
+showTab(seccionesOcultas().includes(state.tab) ? primeraVisible() : state.tab);
 renderTasks();
 renderBooks();
 renderSettings();

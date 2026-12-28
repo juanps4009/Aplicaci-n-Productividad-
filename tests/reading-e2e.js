@@ -9,7 +9,9 @@ const assert = require('assert');
   await p.goto('http://localhost:8123/');
   const ok = (n) => console.log('OK', n);
   const stored = () => p.evaluate(() => JSON.parse(localStorage.getItem('prod.books') || '[]'));
-  const abrirEstante = async () => { if (await p.locator('#ver-estante').isVisible()) await p.click('#ver-estante'); };
+  // en el celular, «Mis libros», «Ya lo leí» y «Escribir resumen» están en el botón de ajustes de arriba
+  const accion = async (sel) => { await p.click('#open-settings'); await p.click(`#book-actions ${sel}`); };
+  const abrirEstante = async () => { if (await p.locator('#book-shelf').isVisible() || !(await p.locator('#book-read .pie-libro').count())) return; await accion('#ver-estante'); };
   const newBook = async (title, author) => {
     await abrirEstante(); await p.click('#new-book'); await p.fill('[data-field=title]', title); await p.fill('[data-field=author]', author);
     await p.click('[data-action=done]');
@@ -29,33 +31,33 @@ const assert = require('assert');
   await ver('Hábitos'); await editar(); assert.strictEqual(await p.locator('#book-meta [aria-checked=true]').innerText(), 'Sin empezar'); await listo();
   await p.click('#book-read [data-value=reading]'); assert.deepStrictEqual(await titulo(), ['Hábitos atómicos', 'Capítulo 1']); assert.strictEqual(await p.locator('.recorrido').count(), 0); // sin total no hay tira
   await editar(); await p.fill('#book-chapters', '20'); await p.locator('#book-chapters').blur(); await listo(); assert.deepStrictEqual(await titulo(), ['Hábitos atómicos', 'Capítulo 1 de 20']);
-  for (let i = 0; i < 6; i++) await p.click('[data-action=cap-leido]');
-  assert.deepStrictEqual(await titulo(), ['Hábitos atómicos', 'Capítulo 7 de 20']); assert.strictEqual(await p.locator('#book-zone .tira i').count(), 20); assert.strictEqual(await p.locator('#book-zone .tira .sin').count(), 6);
-  await p.click('#undo-btn'); assert.strictEqual((await titulo())[1], 'Capítulo 6 de 20'); await p.click('[data-action=cap-leido]');
+  for (let i = 0; i < 6; i++) await accion('[data-action=cap-leido]');
+  assert.deepStrictEqual(await titulo(), ['Hábitos atómicos', 'Capítulo 7 de 20']); assert.strictEqual(await p.innerText('#book-zone .cap-actual'), 'Capítulo 7 de 20'); assert.strictEqual(await p.locator('#book-zone .tira, #book-zone [data-action=cap-leido]').count(), 0);
+  await p.click('#undo-btn'); assert.strictEqual((await titulo())[1], 'Capítulo 6 de 20'); await accion('[data-action=cap-leido]');
   let bk = await libro('Hábitos atómicos');
   assert.strictEqual(bk.reading, 'reading'); assert.strictEqual(bk.chapter, 7); assert.strictEqual(bk.chapters, 20); assert(bk.updatedAt); ok('leyendo: capítulo 7 de 20, guardado y listo para sincronizar');
 
   // ---- resumir el capítulo: va a «Notas / Resumen por capítulos» y pasa al siguiente
   const hoja = p.locator('#chapter-sheet textarea');
-  await p.click('#book-zone [data-action=cap-edit]');
+  await accion('[data-action=cap-edit]');
   assert.strictEqual(await p.locator('#chapter-sheet-title').innerText(), 'Hábitos atómicos, capítulo 7'); assert.strictEqual(await p.locator('#chapter-sheet .lleno').innerText(), 'Guardar y pasar al 8');
   await hoja.fill('Quitar la tentación de la vista.'); await p.click('#chapter-sheet .lleno');
   assert(await p.locator('#chapter-sheet.hidden').count() === 1); assert.strictEqual((await titulo())[1], 'Capítulo 8 de 20');
   assert.strictEqual((await libro('Hábitos atómicos')).notes, 'Capítulo 7: Quitar la tentación de la vista.'); assert.strictEqual(await p.locator('.cap[data-cap="7"] .cap-texto').innerText(), 'Quitar la tentación de la vista.');
-  await p.click('#book-zone [data-action=cap-edit]'); await hoja.fill('a medias'); await p.keyboard.press('Escape');
+  await accion('[data-action=cap-edit]'); await hoja.fill('a medias'); await p.keyboard.press('Escape');
   assert(await p.locator('#chapter-sheet.hidden').count() === 1); assert(!(await libro('Hábitos atómicos')).notes.includes('a medias'));
-  await p.reload(); await p.click('.nav-btn[data-tab=books]'); await p.click('#book-zone [data-action=cap-edit]'); assert.strictEqual(await hoja.inputValue(), 'a medias'); await hoja.fill(''); await p.keyboard.press('Escape'); ok('resumir capítulo: se añade a Notas y avanza; cerrar no guarda, pero conserva lo escrito');
+  await p.reload(); await p.click('.nav-btn[data-tab=books]'); await accion('[data-action=cap-edit]'); assert.strictEqual(await hoja.inputValue(), 'a medias'); await hoja.fill(''); await p.keyboard.press('Escape'); ok('resumir capítulo: se añade a Notas y avanza; cerrar no guarda, pero conserva lo escrito');
 
   // ---- corregir un capítulo ya escrito y añadir uno que faltaba, en su sitio
   await p.click('.cap[data-cap="7"] .cap-texto'); await hoja.fill('Quitar toda la tentación de la vista.\nY ponerla lejos.'); assert.strictEqual(await p.locator('#chapter-sheet .lleno').innerText(), 'Guardar'); await p.click('#chapter-sheet .lleno');
   assert.strictEqual((await titulo())[1], 'Capítulo 8 de 20'); // corregir no avanza
-  await p.locator('[data-tira]').focus(); for (let i = 0; i < 2; i++) await p.keyboard.press('ArrowLeft'); assert.strictEqual(await p.locator('[data-tira]').getAttribute('aria-valuenow'), '5');
+  for (let i = 0; i < 3; i++) await p.click('#book-zone [data-action=cap-prev]'); assert.strictEqual(await p.innerText('#book-zone .cap-actual'), 'Capítulo 5 de 20');
   await p.click('.cap[data-cap="5"] [data-action=cap-edit]'); await hoja.fill('El entorno manda'); await p.click('#chapter-sheet .lleno');
   assert.strictEqual((await libro('Hábitos atómicos')).notes, 'Capítulo 5: El entorno manda\nCapítulo 7: Quitar toda la tentación de la vista.\nY ponerla lejos.'); await p.click('#undo-btn'); assert(!(await libro('Hábitos atómicos')).notes.includes('El entorno'));
-  const caja = await p.locator('[data-tira]').boundingBox(); await p.mouse.click(caja.x + caja.width * 6.5 / 20, caja.y + 20); assert.strictEqual(await p.locator('[data-tira]').getAttribute('aria-valuenow'), '7'); ok('corregir un capítulo, escribir uno que faltaba, deshacer, y la tira con teclas y con el dedo');
+  for (let i = 0; i < 2; i++) await p.click('#book-zone [data-action=cap-next]'); assert.strictEqual(await p.innerText('#book-zone .cap-actual'), 'Capítulo 7 de 20'); ok('corregir un capítulo, escribir uno que faltaba, deshacer, y pasar de capítulo con las flechas');
 
   // ---- lista: avance y filtros
-  await p.click('[data-action=cap-leido]'); await abrirEstante(); assert.deepStrictEqual(await titulo(), ['2 libros', '1 en lectura']);
+  await accion('[data-action=cap-leido]'); await abrirEstante(); assert.deepStrictEqual(await titulo(), ['2 libros', '1 en lectura']);
   assert.strictEqual(await p.locator('.book-card:has-text("Hábitos") .book-row-prog').innerText(), 'Capítulo 9 de 20');
   assert.deepStrictEqual(await p.locator('#book-filter button').allInnerTexts(), ['Todos', 'Leyendo', 'Terminados']);
   assert.strictEqual(await p.locator('.book-card').count(), 2);
@@ -69,13 +71,15 @@ const assert = require('assert');
   assert.deepStrictEqual(await titulo(), ['Céntrate', 'Terminado · oct 2026']); assert.strictEqual(await p.locator('.conclusion p').innerText(), 'Menos cosas, mejor hechas.');
   assert.strictEqual(await p.locator('.book-card:has-text("Céntrate") .book-row-prog').textContent(), 'Terminado · oct 2026');
   await p.click('.nav-btn[data-tab=books]'); assert.strictEqual((await titulo())[0], 'Hábitos atómicos'); ok('terminado: con mes y conclusión; la pestaña abre en el libro que lees');
-  await editar(); await p.fill('#book-chapter', '20'); await p.locator('#book-chapter').blur(); await listo(); await p.click('#book-zone [data-action=cap-edit]'); assert.strictEqual(await p.locator('#chapter-sheet .lleno').innerText(), 'Guardar y terminar el libro');
+  await editar(); await p.fill('#book-chapter', '20'); await p.locator('#book-chapter').blur(); await listo(); await accion('[data-action=cap-edit]'); assert.strictEqual(await p.locator('#chapter-sheet .lleno').innerText(), 'Guardar y terminar el libro');
   await hoja.fill('Fin'); await p.click('#chapter-sheet .lleno'); assert.strictEqual((await titulo())[1], 'Terminado · oct 2026'); await p.click('#undo-btn'); assert.strictEqual((await titulo())[1], 'Capítulo 20 de 20');
   await editar(); await p.fill('#book-chapter', '9'); await p.locator('#book-chapter').blur(); await listo(); ok('el último capítulo termina el libro, y se puede deshacer');
 
   // ---- computador: la lista queda al lado y se escribe dentro del texto
   await p.setViewportSize({ width: 1366, height: 768 }); await p.waitForSelector('.cap.nuevo textarea'); const cuadro = p.locator('.cap.nuevo textarea');
   assert(await p.locator('#book-shelf').isVisible()); assert.strictEqual(await p.locator('#book-zone').isVisible(), false); assert.strictEqual(await p.locator('.book-card[aria-current] .book-row-title').innerText(), 'Hábitos atómicos');
+  await p.locator('[data-tira]').focus(); await p.keyboard.press('ArrowLeft'); assert(Number(await p.locator('[data-tira]').getAttribute('aria-valuenow')) < 9); // en el computador sigue la tira
+  await p.evaluate(() => { state.cap = 0; renderBooks(); });
   await cuadro.click(); await p.keyboard.type('Dos minutos'); await p.evaluate(() => renderBooks()); assert.strictEqual(await cuadro.inputValue(), 'Dos minutos'); await p.keyboard.type(' bastan'); // una actualización de otro dispositivo no interrumpe
   await p.keyboard.press('Control+Enter'); assert.strictEqual((await titulo())[1], 'Capítulo 10 de 20'); assert((await libro('Hábitos atómicos')).notes.endsWith('Capítulo 9: Dos minutos bastan'));
   await p.click('.cap[data-cap="9"] .cap-texto'); await p.locator('.cap[data-cap="9"] textarea').fill('Dos minutos bastan para empezar'); await p.click('.cap[data-cap="9"] .lleno'); assert((await libro('Hábitos atómicos')).notes.endsWith('para empezar'));
